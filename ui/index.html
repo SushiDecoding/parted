@@ -79,7 +79,7 @@
                 <path d="M24 22v12M19 27h10"></path>
               </svg>
               <div class="dz-title">把大文件拖到这里</div>
-              <div class="dz-hint">可一次拖入多个文件 · 任意格式 · 拖入 .part 会自动切换到合并</div>
+              <div class="dz-hint">可一次拖入多个文件或文件夹 · 任意格式 · 拖入 .part 会自动切换到合并</div>
             </div>
 
             <div class="card hidden" id="split-source">
@@ -141,9 +141,13 @@
 
             <div class="card hidden" id="split-job" aria-live="polite">
               <div class="job-head">
-                <span class="dot dot-blue"></span>
+                <span class="dot dot-blue" id="split-job-dot"></span>
                 <span class="job-title" id="split-job-title">正在拆分…</span>
                 <span class="mono job-pct" id="split-job-pct"></span>
+                <div class="job-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="split-pause" disabled>暂停</button>
+                  <button type="button" class="btn btn-danger btn-sm" id="split-cancel" disabled>取消</button>
+                </div>
               </div>
               <div class="progress"><div class="progress-fill" id="split-progress"></div></div>
               <div class="stats">
@@ -182,13 +186,17 @@
                 <path d="M24 17v14M20.5 27.5 24 31l3.5-3.5"></path>
               </svg>
               <div class="dz-title">把 .part 分片拖到这里</div>
-              <div class="dz-hint">拖入任意一个分片即可识别 · 一次拖入全部分片可直接合并</div>
+              <div class="dz-hint">拖入任意一个分片即可识别 · 一次拖入全部分片可直接合并 · 也可拖入整个文件夹</div>
+            </div>
+            <div class="drop-actions" id="merge-empty-actions">
+              <button type="button" class="btn btn-secondary" id="merge-pick-dir-empty">选择目录…</button>
             </div>
 
             <div class="merge-toolbar hidden" id="merge-toolbar">
               <div class="merge-summary" id="merge-summary"></div>
               <div class="merge-actions">
                 <button type="button" class="btn btn-secondary btn-sm" id="merge-add">添加分片…</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="merge-pick-dir">选择目录…</button>
                 <button type="button" class="btn btn-quiet btn-sm" id="merge-clear">清空</button>
               </div>
             </div>
@@ -205,9 +213,13 @@
 
             <div class="card hidden" id="merge-job" aria-live="polite">
               <div class="job-head">
-                <span class="dot dot-blue"></span>
+                <span class="dot dot-blue" id="merge-job-dot"></span>
                 <span class="job-title" id="merge-job-title">正在合并并校验 SHA-256…</span>
                 <span class="mono job-pct" id="merge-job-pct"></span>
+                <div class="job-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="merge-pause" disabled>暂停</button>
+                  <button type="button" class="btn btn-danger btn-sm" id="merge-cancel" disabled>取消</button>
+                </div>
               </div>
               <div class="progress"><div class="progress-fill" id="merge-progress"></div></div>
               <div class="stats">

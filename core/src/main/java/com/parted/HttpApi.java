@@ -92,16 +92,41 @@ public final class HttpApi {
                 return;
             }
             if (path.startsWith("/api/jobs/")) {
-                if (!isMethod(exchange, "GET")) {
-                    throw new PartedException("METHOD_NOT_ALLOWED", "请求方法不受支持");
+                String rest = path.substring("/api/jobs/".length());
+                String[] segments = rest.split("/");
+                if (segments.length == 0 || segments[0].isEmpty()) {
+                    sendJson(exchange, 404, errorJson("NOT_FOUND", "任务不存在"));
+                    return;
                 }
-                String id = path.substring("/api/jobs/".length());
-                Job job = jobs.get(id);
+                Job job = jobs.get(segments[0]);
                 if (job == null) {
                     sendJson(exchange, 404, errorJson("NOT_FOUND", "任务不存在"));
                     return;
                 }
-                sendJson(exchange, 200, job.toJson());
+                if (segments.length == 1) {
+                    if (!isMethod(exchange, "GET")) {
+                        throw new PartedException("METHOD_NOT_ALLOWED", "请求方法不受支持");
+                    }
+                    sendJson(exchange, 200, job.toJson());
+                    return;
+                }
+                if (segments.length == 2) {
+                    if (!isMethod(exchange, "POST")) {
+                        throw new PartedException("METHOD_NOT_ALLOWED", "请求方法不受支持");
+                    }
+                    boolean changed = switch (segments[1]) {
+                        case "pause" -> job.pause();
+                        case "resume" -> job.resume();
+                        case "cancel" -> job.cancel();
+                        default -> throw new PartedException("NOT_FOUND", "任务操作不存在");
+                    };
+                    if (!changed) {
+                        throw new PartedException("INVALID_STATE", "任务当前状态不能执行该操作");
+                    }
+                    sendJson(exchange, 200, job.toJson());
+                    return;
+                }
+                sendJson(exchange, 404, errorJson("NOT_FOUND", "任务操作不存在"));
                 return;
             }
             sendJson(exchange, 404, errorJson("NOT_FOUND", "接口不存在"));
@@ -254,7 +279,7 @@ public final class HttpApi {
 
     private static int statusFor(String code) {
         return switch (code) {
-            case "BUSY" -> 409;
+            case "BUSY", "INVALID_STATE" -> 409;
             case "INTERNAL" -> 500;
             case "UNAUTHORIZED" -> 401;
             case "METHOD_NOT_ALLOWED" -> 405;

@@ -140,6 +140,63 @@ function collectFiles(argv) {
   return [...new Set(files)];
 }
 
+const MAX_EXPAND_FILES = 5000;
+const MAX_EXPAND_DEPTH = 20;
+
+async function expandPaths(inputs) {
+  const files = [];
+  const seen = new Set();
+  let directoryRoots = 0;
+  for (const input of inputs || []) {
+    if (!input) continue;
+    const absolute = path.resolve(input);
+    try {
+      const stat = await fs.promises.lstat(absolute);
+      if (stat.isDirectory()) {
+        directoryRoots++;
+        await walkDirectory(absolute, files, seen, 0);
+      } else if (stat.isFile()) {
+        if (!seen.has(absolute)) {
+          seen.add(absolute);
+          files.push(absolute);
+        }
+      }
+    } catch {
+      // skip unreadable paths
+    }
+    if (files.length > MAX_EXPAND_FILES) {
+      throw new Error(`文件夹内文件过多（超过 ${MAX_EXPAND_FILES} 个）`);
+    }
+  }
+  return { files, directoryRoots };
+}
+
+async function walkDirectory(directory, files, seen, depth) {
+  if (depth > MAX_EXPAND_DEPTH) {
+    return;
+  }
+  let entries;
+  try {
+    entries = await fs.promises.readdir(directory, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  for (const entry of entries) {
+    if (files.length > MAX_EXPAND_FILES) {
+      throw new Error(`文件夹内文件过多（超过 ${MAX_EXPAND_FILES} 个）`);
+    }
+    if (entry.isSymbolicLink()) continue;
+    const child = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      await walkDirectory(child, files, seen, depth + 1);
+    } else if (entry.isFile() && !seen.has(child)) {
+      seen.add(child);
+      files.push(child);
+    }
+  }
+}
+
 function openFiles(files) {
   if (!files || files.length === 0) {
     return;
@@ -186,32 +243,33 @@ ipcMain.handle('app:info', () => ({
   backend: backendState
 }));
 
-ipcMain.handle('dialog:open-files', async (_event, mode) => {
+ipcMain.handle('dialog:open-files', async (_event, mode, options = {}) => {
   const filters = mode === 'merge'
     ? [
         { name: 'Parted 分片', extensions: ['part'] },
         { name: '所有文件', extensions: ['*'] }
       ]
     : [{ name: '所有文件', extensions: ['*'] }];
-  const options = {
+  const dialogOptions = {
     title: mode === 'merge' ? '选择 .part 分片' : '选择要拆分的文件',
     properties: ['openFile', 'multiSelections'],
-    filters
+    filters,
+    defaultPath: options.defaultDir || undefined
   };
   const result = mainWindow
-    ? await dialog.showOpenDialog(mainWindow, options)
-    : await dialog.showOpenDialog(options);
+    ? await dialog.showOpenDialog(mainWindow, dialogOptions)
+    : await dialog.showOpenDialog(dialogOptions);
   return result.canceled ? [] : result.filePaths;
 });
 
-ipcMain.handle('dialog:output-dir', async () => {
-  const options = {
-    title: '选择输出目录',
+ipcMain.handle('dialog:output-dir', async (_event, options = {}) => {
+  const dialogOptions = {
+    title: options.title || '选择输出目录',
     properties: ['openDirectory', 'createDirectory']
   };
   const result = mainWindow
-    ? await dialog.showOpenDialog(mainWindow, options)
-    : await dialog.showOpenDialog(options);
+    ? await dialog.showOpenDialog(mainWindow, dialogOptions)
+    : await dialog.showOpenDialog(dialogOptions);
   return result.canceled || result.filePaths.length === 0 ? '' : result.filePaths[0];
 });
 
@@ -272,6 +330,13 @@ ipcMain.handle('api:merge', wrap((options) => backend.request('POST', '/api/merg
 })));
 
 ipcMain.handle('api:job', wrap((id) => backend.request('GET', `/api/jobs/${encodeURIComponent(id)}`)));
+
+ipcMain.handle('api:job-action', wrap((options) => backend.request(
+  'POST',
+  `/api/jobs/${encodeURIComponent(options.id)}/${encodeURIComponent(options.action)}`
+)));
+
+ipcMain.handle('files:expand', wrap((paths) => expandPaths(paths)));
 
 ipcMain.handle('shell:reveal', wrap((target) => {
   shell.showItemInFolder(target);

@@ -171,7 +171,10 @@ public final class Inspector {
             sb.append("\"payloadLength\":").append(h.payloadLength).append(',');
             sb.append("\"partSize\":").append(h.partSize).append(',');
             sb.append("\"sha256\":").append(q(h.sha256, asciiSafe)).append(',');
-            sb.append("\"originalName\":").append(q(h.originalName, asciiSafe));
+            sb.append("\"originalName\":").append(q(h.originalName, asciiSafe)).append(',');
+            sb.append("\"version\":").append(h.version).append(',');
+            sb.append("\"partCrc32\":").append(h.partCrc32).append(',');
+            sb.append("\"lastModified\":").append(h.lastModified);
             sb.append('}');
         }
         sb.append('}');

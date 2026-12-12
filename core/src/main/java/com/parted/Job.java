@@ -6,12 +6,13 @@ import java.util.UUID;
 
 public final class Job {
     public enum Status {
-        RUNNING, SUCCESS, ERROR
+        RUNNING, PAUSED, SUCCESS, ERROR, CANCELLED
     }
 
     private final String id = UUID.randomUUID().toString();
     private final String type;
     private final long startedAt = System.currentTimeMillis();
+    private final JobControl control = new JobControl();
 
     private Status status = Status.RUNNING;
     private long totalBytes;
@@ -41,6 +42,14 @@ public final class Job {
         return type;
     }
 
+    public JobControl getControl() {
+        return control;
+    }
+
+    public void checkpoint() throws PartedException {
+        control.checkpoint();
+    }
+
     public synchronized void configure(long totalBytes, int partCount, String outputDir, String outputPath) {
         this.totalBytes = totalBytes;
         this.partCount = partCount;
@@ -56,8 +65,40 @@ public final class Job {
         this.partsWritten = partsWritten;
     }
 
+    public synchronized boolean pause() {
+        if (status != Status.RUNNING) {
+            return false;
+        }
+        control.pause();
+        status = Status.PAUSED;
+        return true;
+    }
+
+    public synchronized boolean resume() {
+        if (status != Status.PAUSED) {
+            return false;
+        }
+        control.resume();
+        status = Status.RUNNING;
+        return true;
+    }
+
+    public synchronized boolean cancel() {
+        if (status != Status.RUNNING && status != Status.PAUSED) {
+            return false;
+        }
+        control.cancel();
+        status = Status.CANCELLED;
+        errorCode = "CANCELLED";
+        error = "任务已取消";
+        return true;
+    }
+
     public synchronized void succeedSplit(String sha256, long totalSize, int count,
                                           String outputDir, List<String> files) {
+        if (status == Status.SUCCESS || status == Status.ERROR || status == Status.CANCELLED) {
+            return;
+        }
         this.status = Status.SUCCESS;
         this.processedBytes = totalBytes;
         this.partsWritten = count;
@@ -69,6 +110,9 @@ public final class Job {
     }
 
     public synchronized void succeedMerge(String sha256, long size, String outputPath, int parts) {
+        if (status == Status.SUCCESS || status == Status.ERROR || status == Status.CANCELLED) {
+            return;
+        }
         this.status = Status.SUCCESS;
         this.processedBytes = totalBytes;
         this.partsWritten = parts;
@@ -79,12 +123,18 @@ public final class Job {
     }
 
     public synchronized void fail(String code, String message) {
-        if (status != Status.RUNNING) {
+        if (status == Status.SUCCESS || status == Status.ERROR || status == Status.CANCELLED) {
             return;
         }
-        this.status = Status.ERROR;
-        this.errorCode = code;
-        this.error = message;
+        if ("CANCELLED".equals(code)) {
+            status = Status.CANCELLED;
+            errorCode = code;
+            error = message;
+            return;
+        }
+        status = Status.ERROR;
+        errorCode = code;
+        error = message;
     }
 
     public synchronized String toJson() {
@@ -93,6 +143,8 @@ public final class Job {
         sb.append("\"id\":").append(Json.quote(id)).append(',');
         sb.append("\"type\":").append(Json.quote(type)).append(',');
         sb.append("\"status\":").append(Json.quote(status.name().toLowerCase())).append(',');
+        sb.append("\"paused\":").append(status == Status.PAUSED).append(',');
+        sb.append("\"cancelled\":").append(status == Status.CANCELLED).append(',');
         sb.append("\"startedAt\":").append(startedAt).append(',');
         sb.append("\"totalBytes\":").append(totalBytes).append(',');
         sb.append("\"processedBytes\":").append(processedBytes).append(',');

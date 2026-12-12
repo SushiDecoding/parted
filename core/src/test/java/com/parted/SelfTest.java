@@ -13,10 +13,12 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.zip.CRC32;
 
 public final class SelfTest {
     private static Path work;
@@ -37,6 +39,9 @@ public final class SelfTest {
             testOverwrite();
             testEmptyFile();
             testDefaultOutputName();
+            testVerify();
+            testJobControl();
+            testV1Compatibility();
             testHttpApi();
             System.out.println("ALL TESTS PASSED (" + checks + " checks)");
         } finally {
@@ -50,6 +55,7 @@ public final class SelfTest {
         byte[] data = randomBytes(10_000, 42);
         Files.write(src, data);
         String expectedSha = sha256(data);
+        long sourceMtime = Files.getLastModifiedTime(src).toMillis();
 
         Splitter.Plan plan = Splitter.plan(src, 1024, dir.resolve("out"), false);
         check(plan.partCount == 10, "10KB/1KB 应为 10 个分片，实际 " + plan.partCount);
@@ -69,17 +75,24 @@ public final class SelfTest {
         for (int i = 0; i < parts.size(); i++) {
             Path part = parts.get(i);
             PartHeader header = PartHeader.read(part);
+            check(header.version == 2, "新分片应使用格式 v2");
             check(header.partIndex == i + 1, "分片序号应为 " + (i + 1));
             check(header.partCount == 10, "分片总数应为 10");
             check(header.totalSize == 10_000, "总大小应为 10000");
             check(header.partSize == 1024, "分片大小应为 1024");
             check(header.sha256.equals(expectedSha), "文件头 SHA-256 应与源文件一致");
             check(header.originalName.equals("sample.bin"), "文件头应记录原始文件名");
+            check(header.lastModified == sourceMtime, "文件头应记录原文件修改时间");
+            check(header.partCrc32 == crc32(payloadOf(part)), "文件头应记录本片 CRC32");
             check(Files.size(part) == PartHeader.HEADER_SIZE + header.payloadLength,
                     "分片物理大小应等于文件头 + 数据区");
             totalPayload += header.payloadLength;
         }
         check(totalPayload == 10_000, "所有分片数据区之和应等于源文件大小");
+        try (var stream = Files.list(plan.outputDir)) {
+            check(stream.noneMatch(path -> path.getFileName().toString().endsWith(".parttmp")),
+                    "拆分完成后不应残留 .parttmp 临时文件");
+        }
 
         List<Path> reversed = new ArrayList<>(parts);
         java.util.Collections.reverse(reversed);
@@ -92,6 +105,8 @@ public final class SelfTest {
         check(mergeJob.toJson().contains("\"verified\":true"), "合并结果应标记校验通过");
         check(Files.mismatch(src, merged) == -1, "合并文件应与源文件逐字节一致");
         check(sha256(Files.readAllBytes(merged)).equals(expectedSha), "合并文件 SHA-256 应一致");
+        long mergedMtime = Files.getLastModifiedTime(merged).toMillis();
+        check(Math.abs(mergedMtime - sourceMtime) < 2000, "合并后应恢复源文件修改时间");
     }
 
     private static void testInspect() throws Exception {
@@ -149,8 +164,8 @@ public final class SelfTest {
         Merger.Plan mergePlan = Merger.plan(parts, out, false);
         Job merge = new Job("merge");
         merge.configure(mergePlan.totalSize, mergePlan.partCount, out.getParent().toString(), out.toString());
-        expectCode("SHA_MISMATCH", () -> Merger.run(mergePlan, merge));
-        check(!Files.exists(out), "SHA 校验失败时不应留下输出文件");
+        expectCode("PART_CORRUPT", () -> Merger.run(mergePlan, merge));
+        check(!Files.exists(out), "分片校验失败时不应留下输出文件");
     }
 
     private static void testTamperedHeader() throws Exception {
@@ -270,6 +285,82 @@ public final class SelfTest {
                 "未指定输出路径时应使用文件头中的原始文件名");
     }
 
+    private static void testVerify() throws Exception {
+        Path dir = Files.createDirectories(work.resolve("verify"));
+        Path src = dir.resolve("verify.bin");
+        Files.write(src, randomBytes(3000, 31));
+        Splitter.Plan plan = Splitter.plan(src, 1000, dir.resolve("parts"), false);
+        Job split = new Job("split");
+        split.configure(plan.size, plan.partCount, plan.outputDir.toString(), null);
+        Splitter.run(plan, split);
+        List<Path> parts = partsIn(plan.outputDir);
+
+        Merger.Plan verifyPlan = Merger.plan(parts, null, true);
+        Job verifyJob = new Job("verify");
+        verifyJob.configure(verifyPlan.totalSize, verifyPlan.partCount, "", null);
+        Merger.verify(verifyPlan, verifyJob, null);
+        check(verifyJob.toJson().contains("\"status\":\"success\""), "verify 应成功");
+        check(!Files.exists(verifyPlan.output), "verify 不应写出输出文件");
+
+        try (RandomAccessFile raf = new RandomAccessFile(parts.get(1).toFile(), "rw")) {
+            raf.seek(PartHeader.HEADER_SIZE + 5);
+            int original = raf.read();
+            raf.seek(PartHeader.HEADER_SIZE + 5);
+            raf.write(original ^ 0xFF);
+        }
+        Merger.Plan brokenPlan = Merger.plan(parts, null, true);
+        Job brokenJob = new Job("verify");
+        brokenJob.configure(brokenPlan.totalSize, brokenPlan.partCount, "", null);
+        expectCode("PART_CORRUPT", () -> Merger.verify(brokenPlan, brokenJob, null));
+    }
+
+    private static void testJobControl() throws Exception {
+        Job job = new Job("split");
+        check(job.pause(), "运行中的任务应可暂停");
+        check(job.toJson().contains("\"status\":\"paused\""), "暂停后状态应为 paused");
+        check(job.resume(), "暂停的任务应可继续");
+        check(job.toJson().contains("\"status\":\"running\""), "继续后状态应为 running");
+        check(job.cancel(), "运行中的任务应可取消");
+        check(job.toJson().contains("\"status\":\"cancelled\""), "取消后状态应为 cancelled");
+        expectCode("CANCELLED", job::checkpoint);
+        check(!job.pause(), "取消后不应还能暂停");
+    }
+
+    private static void testV1Compatibility() throws Exception {
+        Path dir = Files.createDirectories(work.resolve("v1"));
+        Path src = dir.resolve("legacy.bin");
+        byte[] data = randomBytes(2000, 37);
+        Files.write(src, data);
+        Splitter.Plan plan = Splitter.plan(src, 1000, dir.resolve("parts"), false);
+        Job split = new Job("split");
+        split.configure(plan.size, plan.partCount, plan.outputDir.toString(), null);
+        Splitter.run(plan, split);
+        List<Path> parts = partsIn(plan.outputDir);
+
+        Path first = parts.get(0);
+        byte[] raw = Files.readAllBytes(first);
+        raw[8] = 0;
+        raw[9] = 1;
+        Arrays.fill(raw, 278, 508, (byte) 0);
+        int crc = crc32(raw, 508);
+        raw[508] = (byte) (crc >>> 24);
+        raw[509] = (byte) (crc >>> 16);
+        raw[510] = (byte) (crc >>> 8);
+        raw[511] = (byte) crc;
+        Files.write(first, raw);
+
+        PartHeader v1 = PartHeader.read(first);
+        check(v1.version == 1, "应能读取 v1 分片头");
+        check(v1.partCrc32 == 0 && v1.lastModified == 0, "v1 分片头不应包含 v2 字段");
+
+        Path out = dir.resolve("legacy-out.bin");
+        Merger.Plan mergePlan = Merger.plan(parts, out, false);
+        Job merge = new Job("merge");
+        merge.configure(mergePlan.totalSize, mergePlan.partCount, out.getParent().toString(), out.toString());
+        Merger.run(mergePlan, merge);
+        check(Files.mismatch(src, out) == -1, "v1 与 v2 分片应可混合合并");
+    }
+
     private static void testHttpApi() throws Exception {
         Path dir = Files.createDirectories(work.resolve("http"));
         Path src = dir.resolve("http-source.bin");
@@ -387,6 +478,23 @@ public final class SelfTest {
     private static String sha256(byte[] bytes) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         return PartHeader.toHex(digest.digest(bytes));
+    }
+
+    private static long crc32(byte[] data) {
+        CRC32 crc = new CRC32();
+        crc.update(data);
+        return crc.getValue();
+    }
+
+    private static int crc32(byte[] data, int length) {
+        CRC32 crc = new CRC32();
+        crc.update(data, 0, length);
+        return (int) crc.getValue();
+    }
+
+    private static byte[] payloadOf(Path part) throws IOException {
+        byte[] all = Files.readAllBytes(part);
+        return Arrays.copyOfRange(all, PartHeader.HEADER_SIZE, all.length);
     }
 
     private static void expectCode(String code, ThrowingRunnable runnable) throws Exception {

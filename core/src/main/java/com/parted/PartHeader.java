@@ -17,7 +17,7 @@ import java.util.zip.CRC32;
  * <pre>
  * offset  size  field
  * 0       8     magic "PARTEDv1"
- * 8       2     format version
+ * 8       2     format version (1 or 2)
  * 10      2     flags (reserved)
  * 12      4     part index (1-based)
  * 16      4     part count
@@ -27,16 +27,20 @@ import java.util.zip.CRC32;
  * 44      32    SHA-256 of the original file
  * 76      2     original name length in bytes
  * 78      200   original file name (UTF-8)
- * 278     230   reserved (zero)
+ * 278     4     CRC32 of this part's payload (v2+)
+ * 282     8     original file last-modified millis (v2+)
+ * 290     218   reserved (zero)
  * 508     4     CRC32 of bytes 0..507
  * </pre>
  */
 public final class PartHeader {
     public static final int HEADER_SIZE = 512;
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
     public static final byte[] MAGIC = {'P', 'A', 'R', 'T', 'E', 'D', 'v', '1'};
     private static final int NAME_OFFSET = 78;
     private static final int NAME_MAX = 200;
+    private static final int PART_CRC_OFFSET = 278;
+    private static final int MTIME_OFFSET = 282;
     private static final int CRC_OFFSET = 508;
 
     public final int version;
@@ -47,9 +51,18 @@ public final class PartHeader {
     public final long partSize;
     public final String sha256;
     public final String originalName;
+    public final long partCrc32;
+    public final long lastModified;
 
     public PartHeader(int version, int partIndex, int partCount, long payloadLength,
                       long totalSize, long partSize, String sha256, String originalName) {
+        this(version, partIndex, partCount, payloadLength, totalSize, partSize, sha256,
+                originalName, 0L, 0L);
+    }
+
+    public PartHeader(int version, int partIndex, int partCount, long payloadLength,
+                      long totalSize, long partSize, String sha256, String originalName,
+                      long partCrc32, long lastModified) {
         this.version = version;
         this.partIndex = partIndex;
         this.partCount = partCount;
@@ -58,6 +71,8 @@ public final class PartHeader {
         this.partSize = partSize;
         this.sha256 = sha256;
         this.originalName = originalName;
+        this.partCrc32 = partCrc32;
+        this.lastModified = lastModified;
     }
 
     public byte[] toBytes() {
@@ -74,6 +89,9 @@ public final class PartHeader {
         byte[] name = truncateUtf8(originalName == null ? "" : originalName, NAME_MAX);
         buffer.putShort((short) name.length);
         buffer.put(name);
+        buffer.position(PART_CRC_OFFSET);
+        buffer.putInt((int) partCrc32);
+        buffer.putLong(lastModified);
         byte[] raw = buffer.array();
         CRC32 crc = new CRC32();
         crc.update(raw, 0, CRC_OFFSET);
@@ -109,7 +127,7 @@ public final class PartHeader {
         byte[] digest = new byte[32];
         buffer.get(digest);
         int nameLength = Short.toUnsignedInt(buffer.getShort());
-        if (version != VERSION) {
+        if (version < 1 || version > VERSION) {
             throw new PartedException("INVALID_PART", "不支持的分片格式版本：" + version);
         }
         if (count < 1) {
@@ -124,8 +142,16 @@ public final class PartHeader {
         if (nameLength > NAME_MAX) {
             throw new PartedException("INVALID_PART", "文件头中的文件名过长");
         }
+        long partCrc32 = 0L;
+        long lastModified = 0L;
+        if (version >= 2) {
+            buffer.position(PART_CRC_OFFSET);
+            partCrc32 = Integer.toUnsignedLong(buffer.getInt());
+            lastModified = buffer.getLong();
+        }
         String name = new String(raw, NAME_OFFSET, nameLength, StandardCharsets.UTF_8);
-        return new PartHeader(version, index, count, payloadLength, totalSize, partSize, toHex(digest), name);
+        return new PartHeader(version, index, count, payloadLength, totalSize, partSize,
+                toHex(digest), name, partCrc32, lastModified);
     }
 
     public static PartHeader read(Path path) throws PartedException {

@@ -15,14 +15,15 @@
     queued: ['badge-grey', '等待'],
     running: ['badge-blue', '拆分中'],
     done: ['badge-green', '完成'],
-    failed: ['badge-red', '失败']
+    failed: ['badge-red', '失败'],
+    cancelled: ['badge-grey', '已取消']
   };
 
   const state = {
     mode: 'split',
     busy: false,
     backend: { ready: false, error: null },
-    split: { files: [], outputDir: '', overwriteAll: false, revealDir: '' },
+    split: { files: [], outputDir: '', overwriteAll: false, revealDir: '', currentJobId: '', cancelRequested: false },
     merge: { paths: [], data: null, jobId: null, result: null, resultPath: '' }
   };
 
@@ -110,6 +111,14 @@
         return '已有任务正在进行，请等待当前任务完成。';
       case 'SHA_MISMATCH':
         return 'SHA-256 校验失败：合并结果与文件头记录不一致，数据可能已损坏。未完成的输出文件已被删除。';
+      case 'PART_CORRUPT':
+        return text;
+      case 'INSUFFICIENT_SPACE':
+        return text;
+      case 'CANCELLED':
+        return '任务已取消。';
+      case 'INVALID_STATE':
+        return '任务状态已变化，请重试。';
       default:
         return text;
     }
@@ -221,7 +230,19 @@
     const unique = [...new Set((paths || []).filter(Boolean))];
     if (unique.length === 0) return;
 
-    const response = await api.inspect(unique);
+    const expanded = await api.expandPaths(unique);
+    if (!expanded.ok) {
+      showToast(expanded.error.message, 'error');
+      return;
+    }
+    const expandedFiles = expanded.data.files || [];
+    const hadDirectory = (expanded.data.directoryRoots || 0) > 0;
+    if (expandedFiles.length === 0) {
+      showToast(hadDirectory ? '文件夹中没有可处理的文件' : '没有识别到可处理的文件', 'error');
+      return;
+    }
+
+    const response = await api.inspect(expandedFiles);
     if (!response.ok) {
       showToast(response.error.message, 'error');
       return;
@@ -240,6 +261,10 @@
       return;
     }
 
+    if (hadDirectory && state.mode === 'merge') {
+      showToast('文件夹中没有找到 .part 分片', 'error');
+      return;
+    }
     if (regular.length === 0) {
       showToast('没有识别到可拆分的文件', 'error');
       return;
@@ -305,6 +330,8 @@
     });
 
     $('start-split').addEventListener('click', startSplit);
+    $('split-pause').addEventListener('click', () => toggleJobPause('split'));
+    $('split-cancel').addEventListener('click', () => cancelJob('split'));
 
     $('split-reveal').addEventListener('click', () => {
       if (state.split.revealDir) openOutputDir(state.split.revealDir);
@@ -526,6 +553,8 @@
     }
     state.split.overwriteAll = false;
     state.split.revealDir = '';
+    state.split.currentJobId = '';
+    state.split.cancelRequested = false;
     hideSplitResult();
     renderSplitFiles();
     $('split-job').classList.remove('hidden');
@@ -535,6 +564,13 @@
 
     try {
       for (let i = 0; i < files.length; i++) {
+        if (state.split.cancelRequested) {
+          for (let j = i; j < files.length; j++) {
+            files[j].status = 'cancelled';
+            files[j].error = '已取消';
+          }
+          break;
+        }
         const file = files[i];
         file.status = 'running';
         renderSplitFiles();
@@ -576,13 +612,27 @@
               : explain(response.error.code, response.error.message);
             fatal = response.error.code === 'BUSY';
           } else {
+            state.split.currentJobId = response.data.jobId;
+            updateJobControls('split', { status: 'running' });
+            if (state.split.cancelRequested) {
+              await api.jobAction(response.data.jobId, 'cancel');
+            }
             const job = await pollJob(response.data.jobId, (current) => {
               renderSplitBatchProgress(files, i, current, processedBase, partsBase, totalBytes, totalParts);
             });
+            state.split.currentJobId = '';
             if (job.status === 'success') {
               file.status = 'done';
               file.result = job.result || {};
               partsBase += Number(file.result.partCount) || Number(job.partsWritten) || 0;
+            } else if (job.status === 'cancelled') {
+              file.status = 'cancelled';
+              file.error = '已取消';
+              state.split.cancelRequested = true;
+              for (let j = i + 1; j < files.length; j++) {
+                files[j].status = 'cancelled';
+                files[j].error = '已取消';
+              }
             } else {
               file.status = 'failed';
               file.error = explain(job.errorCode, job.error);
@@ -600,14 +650,16 @@
 
         if (fatal) {
           for (let j = i + 1; j < files.length; j++) {
-            files[j].status = 'failed';
-            files[j].error = '批量拆分已中止';
+            files[j].status = state.split.cancelRequested ? 'cancelled' : 'failed';
+            files[j].error = state.split.cancelRequested ? '已取消' : '批量拆分已中止';
           }
           break;
         }
       }
     } finally {
+      state.split.currentJobId = '';
       setBusy(false);
+      updateJobControls('split', null);
     }
 
     $('split-job').classList.add('hidden');
@@ -625,7 +677,14 @@
       partsWritten: partsBase + currentParts,
       partCount: totalParts
     });
-    if (index >= 0 && files[index]) {
+    updateJobControls('split', job);
+    if (job && job.status === 'paused') {
+      $('split-job-title').textContent = index >= 0 && files[index]
+        ? `已暂停 · ${files[index].name}`
+        : '已暂停';
+    } else if (job && job.status === 'cancelled') {
+      $('split-job-title').textContent = '已取消';
+    } else if (index >= 0 && files[index]) {
       $('split-job-title').textContent =
         `正在拆分 ${fmtInt(index + 1)}/${fmtInt(files.length)} · ${files[index].name}`;
     } else {
@@ -636,18 +695,29 @@
   function renderSplitBatchResult(files, totalBytes) {
     const successes = files.filter((file) => file.status === 'done');
     const failures = files.filter((file) => file.status === 'failed');
-    const allSuccess = failures.length === 0;
+    const cancelled = files.filter((file) => file.status === 'cancelled');
+    const allSuccess = failures.length === 0 && cancelled.length === 0;
     const card = $('split-result');
 
     card.classList.remove('hidden');
     card.dataset.kind = successes.length === 0 ? 'error' : 'success';
     $('split-result-dot').className = 'dot '
-      + (allSuccess ? 'dot-green' : successes.length > 0 ? 'dot-orange' : 'dot-red');
+      + (allSuccess ? 'dot-green'
+        : successes.length > 0 ? 'dot-orange'
+          : cancelled.length > 0 && failures.length === 0 ? '' : 'dot-red');
 
     if (allSuccess) {
       $('split-result-title').textContent = files.length > 1
         ? `拆分完成 · ${fmtInt(files.length)} 个文件`
         : '分片完成';
+    } else if (successes.length === 0 && cancelled.length > 0) {
+      $('split-result-title').textContent = failures.length > 0
+        ? `拆分失败 · ${fmtInt(failures.length)} 失败 / ${fmtInt(cancelled.length)} 已取消`
+        : '拆分已取消';
+    } else if (cancelled.length > 0) {
+      $('split-result-title').textContent =
+        `拆分已取消 · ${fmtInt(successes.length)} 成功 / ${fmtInt(cancelled.length)} 已取消`
+        + (failures.length > 0 ? ` / ${fmtInt(failures.length)} 失败` : '');
     } else if (successes.length > 0) {
       $('split-result-title').textContent =
         `拆分完成 · ${fmtInt(successes.length)} 成功 / ${fmtInt(failures.length)} 失败`;
@@ -660,10 +730,18 @@
     const lines = [`${fmtInt(files.length)} 个文件 · ${fmtBytes(totalBytes)}`];
     if (allSuccess) {
       lines.push(`共 ${fmtInt(actualParts)} 个分片已写入`);
-    } else if (successes.length > 0) {
-      lines.push(`${fmtInt(actualParts)} 个分片已写入；${fmtInt(failures.length)} 个文件失败`);
     } else {
-      lines.push('没有文件拆分成功');
+      const details = [];
+      if (successes.length > 0) {
+        details.push(`${fmtInt(actualParts)} 个分片已写入`);
+      }
+      if (failures.length > 0) {
+        details.push(`${fmtInt(failures.length)} 个文件失败`);
+      }
+      if (cancelled.length > 0) {
+        details.push(`${fmtInt(cancelled.length)} 个文件已取消`);
+      }
+      lines.push(details.length > 0 ? details.join('；') : '没有文件拆分成功');
     }
     $('split-result-detail').textContent = lines.join('\n');
 
@@ -684,7 +762,9 @@
 
   function renderSplitResultRow(file) {
     const row = el('div', 'result-file-row');
-    row.append(el('span', 'dot ' + (file.status === 'done' ? 'dot-green' : 'dot-red')));
+    const dotClass = file.status === 'done' ? 'dot-green'
+      : file.status === 'cancelled' ? '' : 'dot-red';
+    row.append(el('span', 'dot' + (dotClass ? ` ${dotClass}` : '')));
     const main = el('div', 'result-file-main');
     main.append(el('div', 'result-file-name', file.name));
 
@@ -708,6 +788,9 @@
       open.title = '在文件夹中显示';
       open.addEventListener('click', () => openOutputDir(result.outputDir || file.dir));
       row.append(open);
+    } else if (file.status === 'cancelled') {
+      main.append(el('div', 'result-file-meta', '已取消'));
+      row.append(main);
     } else {
       main.append(el('div', 'result-file-meta is-error', file.error || '拆分失败'));
       row.append(main);
@@ -734,6 +817,10 @@
     });
 
     $('merge-add').addEventListener('click', () => pickFiles('merge'));
+    $('merge-pick-dir').addEventListener('click', pickMergeDirectory);
+    $('merge-pick-dir-empty').addEventListener('click', pickMergeDirectory);
+    $('merge-pause').addEventListener('click', () => toggleJobPause('merge'));
+    $('merge-cancel').addEventListener('click', () => cancelJob('merge'));
     $('merge-clear').addEventListener('click', () => {
       if (!state.busy) resetMerge();
     });
@@ -785,6 +872,7 @@
     state.merge.result = null;
     state.merge.resultPath = '';
     $('merge-dropzone').classList.remove('hidden');
+    $('merge-empty-actions').classList.remove('hidden');
     $('merge-toolbar').classList.add('hidden');
     $('merge-groups').replaceChildren();
     $('merge-invalid').classList.add('hidden');
@@ -803,6 +891,7 @@
     const partCount = files.filter((file) => file.kind === 'part').length;
 
     $('merge-dropzone').classList.add('hidden');
+    $('merge-empty-actions').classList.add('hidden');
     $('merge-toolbar').classList.remove('hidden');
     $('merge-summary').textContent = partCount > 0 || invalid.length > 0
       ? `${fmtInt(partCount)} 个有效分片 · ${fmtInt(groups.length)} 个原始文件${invalid.length ? ` · ${fmtInt(invalid.length)} 个无法识别` : ''}`
@@ -913,6 +1002,19 @@
     card.append(list);
 
     const actions = el('div', 'group-actions');
+    if (group.missing.length > 0) {
+      const pick = el('button', 'btn btn-secondary group-pick', '选择缺少分片…');
+      pick.type = 'button';
+      pick.addEventListener('click', async () => {
+        if (state.busy) return;
+        const paths = await api.openFiles('merge', { defaultDir: group.dir });
+        if (paths.length > 0) {
+          addMergePaths(paths);
+          await refreshMerge();
+        }
+      });
+      actions.append(pick);
+    }
     const mergeButton = el('button', 'btn btn-primary group-merge', '合并为文件…');
     mergeButton.type = 'button';
     mergeButton.dataset.enabled = group.complete ? '1' : '0';
@@ -949,6 +1051,7 @@
     if (!savePath) return;
 
     setBusy(true);
+    state.merge.jobId = '';
     $('merge-result').classList.add('hidden');
     $('merge-job').classList.add('hidden');
 
@@ -965,6 +1068,8 @@
     }
     if (!response.ok) {
       setBusy(false);
+      state.merge.jobId = '';
+      updateJobControls('merge', null);
       finishMergeError(response.error.message, response.error.code);
       return;
     }
@@ -974,6 +1079,7 @@
     $('merge-job').classList.remove('hidden');
     $('merge-job').scrollIntoView({ block: 'nearest' });
     renderJob('merge', {
+      status: 'running',
       totalBytes: response.data.totalBytes,
       processedBytes: 0,
       partsWritten: 0,
@@ -991,6 +1097,82 @@
     renderMergeEmpty();
   }
 
+  async function pickMergeDirectory() {
+    if (state.busy || !state.backend.ready) return;
+    const dir = await api.chooseDir({ title: '选择包含 .part 分片的目录' });
+    if (!dir) return;
+    const expanded = await api.expandPaths([dir]);
+    if (!expanded.ok) {
+      showToast(expanded.error.message, 'error');
+      return;
+    }
+    const parts = (expanded.data.files || []).filter((file) => file.toLowerCase().endsWith('.part'));
+    if (parts.length === 0) {
+      showToast('该目录中没有 .part 分片', 'error');
+      return;
+    }
+    setMode('merge');
+    addMergePaths(parts);
+    await refreshMerge();
+  }
+
+  function activeJobId(kind) {
+    return kind === 'split' ? state.split.currentJobId : state.merge.jobId;
+  }
+
+  async function toggleJobPause(kind) {
+    const id = activeJobId(kind);
+    if (!id) return;
+    const button = $(`${kind}-pause`);
+    const action = button.textContent === '继续' ? 'resume' : 'pause';
+    const response = await api.jobAction(id, action);
+    if (!response.ok) {
+      showToast(response.error.message, 'error');
+      return;
+    }
+    updateJobControls(kind, response.data);
+  }
+
+  async function cancelJob(kind) {
+    if (kind === 'split') {
+      state.split.cancelRequested = true;
+      $('split-cancel').disabled = true;
+      const id = state.split.currentJobId;
+      if (id) {
+        const response = await api.jobAction(id, 'cancel');
+        if (!response.ok && response.error.code !== 'INVALID_STATE') {
+          showToast(response.error.message, 'error');
+        }
+      }
+      return;
+    }
+    const id = state.merge.jobId;
+    if (!id) return;
+    const response = await api.jobAction(id, 'cancel');
+    if (!response.ok && response.error.code !== 'INVALID_STATE') {
+      showToast(response.error.message, 'error');
+    } else if (response.ok) {
+      updateJobControls('merge', response.data);
+    }
+  }
+
+  function updateJobControls(kind, job) {
+    const pause = $(`${kind}-pause`);
+    const cancel = $(`${kind}-cancel`);
+    const dot = $(`${kind}-job-dot`);
+    if (!pause || !cancel) return;
+    const active = Boolean(job && (job.status === 'running' || job.status === 'paused'));
+    pause.disabled = !active;
+    pause.textContent = job && job.status === 'paused' ? '继续' : '暂停';
+    cancel.disabled = kind === 'split'
+      ? (!(active || state.busy) || state.split.cancelRequested)
+      : !active;
+    if (dot) {
+      dot.className = 'dot ' + (job && job.status === 'paused' ? 'dot-orange'
+        : job && job.status === 'cancelled' ? 'dot-red' : 'dot-blue');
+    }
+  }
+
   /* ---------- jobs ---------- */
 
   function renderJob(kind, job) {
@@ -999,13 +1181,22 @@
     const total = Number(job.totalBytes) || 0;
     const processed = Number(job.processedBytes) || 0;
     const percent = total > 0 ? Math.min(100, (processed / total) * 100) : 0;
+    const paused = job.status === 'paused';
+    const cancelled = job.status === 'cancelled';
+    let title;
+    if (isSplit) {
+      title = paused ? '已暂停' : '正在拆分…';
+    } else {
+      title = paused ? '已暂停' : cancelled ? '已取消' : '正在合并并校验 SHA-256…';
+    }
 
-    $(`${prefix}-job-title`).textContent = isSplit ? '正在拆分…' : '正在合并并校验 SHA-256…';
+    $(`${prefix}-job-title`).textContent = title;
     $(`${prefix}-job-pct`).textContent = `${percent.toFixed(1)}%`;
     $(`${prefix}-progress`).style.transform = `scaleX(${percent / 100})`;
     $(`${prefix}-processed`).textContent = fmtBytes(processed);
     $(`${prefix}-parts`).textContent = `${fmtInt(job.partsWritten || 0)} / ${fmtInt(job.partCount || 0)}`;
     $(`${prefix}-total`).textContent = fmtBytes(total);
+    updateJobControls(kind, job);
   }
 
   async function pollJob(jobId, onUpdate) {
@@ -1018,7 +1209,7 @@
       if (typeof onUpdate === 'function') {
         onUpdate(job);
       }
-      if (job.status === 'success' || job.status === 'error') {
+      if (job.status === 'success' || job.status === 'error' || job.status === 'cancelled') {
         return job;
       }
       await sleep(280);
@@ -1030,13 +1221,17 @@
       const job = await pollJob(jobId, (current) => renderJob('merge', current));
       if (job.status === 'success') {
         finishMergeSuccess(job);
+      } else if (job.status === 'cancelled') {
+        finishMergeCancelled();
       } else {
         finishMergeError(job.error, job.errorCode);
       }
     } catch (error) {
       finishMergeError(error.message);
     } finally {
+      state.merge.jobId = '';
       setBusy(false);
+      updateJobControls('merge', null);
     }
   }
 
@@ -1059,8 +1254,23 @@
     $('merge-result').scrollIntoView({ block: 'nearest' });
   }
 
+  function finishMergeCancelled() {
+    state.merge.jobId = null;
+    $('merge-job').classList.add('hidden');
+    $('merge-result').classList.remove('hidden');
+    $('merge-result').dataset.kind = 'error';
+    $('merge-result-dot').className = 'dot';
+    $('merge-result-title').textContent = '合并已取消';
+    $('merge-result-detail').textContent = '未完成的输出文件已删除。';
+    $('merge-hash-row').classList.add('hidden');
+    $('merge-reveal').classList.add('hidden');
+    $('merge-reset').textContent = '返回';
+    $('merge-result').scrollIntoView({ block: 'nearest' });
+  }
+
   function finishMergeError(message, code) {
     const detail = explain(code, message);
+    state.merge.jobId = null;
     $('merge-job').classList.add('hidden');
     $('merge-result').classList.remove('hidden');
     $('merge-result').dataset.kind = 'error';
