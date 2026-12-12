@@ -1,0 +1,87 @@
+{
+  "name": "parted",
+  "version": "1.1.0",
+  "description": "大文件分片与合并工具（Java 核心 + Electron 界面）",
+  "main": "electron/main.js",
+  "author": "Evan Lee",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "build:icon": "node scripts/build-icon.mjs",
+    "build:java": "node scripts/build-java.mjs",
+    "build:runtime": "node scripts/build-runtime.mjs",
+    "test:java": "node scripts/test-java.mjs",
+    "dev": "npm run build:java && electron .",
+    "start": "electron .",
+    "dist": "npm run build:icon && npm run build:java && npm run build:runtime && electron-builder --win nsis",
+    "pack": "npm run build:icon && npm run build:java && npm run build:runtime && electron-builder --dir"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.evanlee.parted",
+    "productName": "Parted",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "ui/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "core/build/parted-core.jar",
+        "to": "parted-core.jar"
+      },
+      {
+        "from": "core/build/runtime",
+        "to": "runtime"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Parted"
+    },
+    "fileAssociations": [
+      {
+        "ext": "part",
+        "name": "Parted Part File",
+        "description": "Parted 分片文件",
+        "role": "Editor",
+        "icon": "build/icon.ico"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.utilities",
+      "target": [
+        "dmg"
+      ],
+      "icon": "build/icon.png"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Utility",
+      "icon": "build/icon.png"
+    }
+  }
+}

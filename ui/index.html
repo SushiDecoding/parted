@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Parted</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="3.5" width="16" height="17" rx="3"></rect>
+            <path d="M12 3.5v17"></path>
+            <path d="M8 8h1.5M8 12h1.5M8 16h1.5M14.5 8H16M14.5 16H16"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Parted</div>
+          <div class="brand-sub">Large file splitter</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="工作模式">
+        <button type="button" class="nav-item is-active" data-mode="split">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2.5" y="2" width="11" height="12" rx="2"></rect>
+            <path d="M8 2v12"></path>
+          </svg>
+          <span>拆分文件</span>
+        </button>
+        <button type="button" class="nav-item" data-mode="merge">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="2.5" width="5" height="11" rx="1.5"></rect>
+            <rect x="9" y="2.5" width="5" height="11" rx="1.5"></rect>
+            <path d="M8 5v6M6.8 9.8 8 11l1.2-1.2"></path>
+          </svg>
+          <span>合并分片</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <div class="sidebar-foot">
+        <div class="backend-state">
+          <span class="dot" id="backend-dot"></span>
+          <div class="backend-copy">
+            <span class="backend-label" id="backend-label">正在连接核心服务…</span>
+            <span class="backend-detail" id="backend-detail">Java · SHA-256</span>
+          </div>
+        </div>
+        <div class="version mono" id="app-version"></div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="toolbar" id="toolbar">
+        <div class="toolbar-title">Parted</div>
+        <div class="toolbar-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="pick-btn">选择文件…</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <div class="page">
+          <section class="view" id="panel-split">
+            <header class="page-head">
+              <h1>拆分文件</h1>
+              <p>把任意大文件切成可独立识别的 .part 分片。每个分片的文件头都记录原始文件的 SHA-256、序号、分片总数和原始大小。</p>
+            </header>
+
+            <div class="dropzone" id="split-dropzone" role="button" tabindex="0" aria-label="选择要拆分的文件">
+              <svg class="dz-icon" viewBox="0 0 48 48" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M28 6H14a4 4 0 0 0-4 4v28a4 4 0 0 0 4 4h20a4 4 0 0 0 4-4V16l-10-10Z"></path>
+                <path d="M28 6v10h10"></path>
+                <path d="M24 22v12M19 27h10"></path>
+              </svg>
+              <div class="dz-title">把大文件拖到这里</div>
+              <div class="dz-hint">或点击选择文件 · 任意格式 · 拖入 .part 会自动切换到合并</div>
+            </div>
+
+            <div class="card hidden" id="split-source">
+              <div class="file-row">
+                <div class="file-icon" aria-hidden="true">
+                  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9 1.5H4.5A1.5 1.5 0 0 0 3 3v10a1.5 1.5 0 0 0 1.5 1.5h7A1.5 1.5 0 0 0 13 13V5.5L9 1.5Z"></path>
+                    <path d="M9 1.5V5.5H13"></path>
+                  </svg>
+                </div>
+                <div class="file-main">
+                  <div class="file-name" id="split-name"></div>
+                  <div class="mono file-path" id="split-path"></div>
+                </div>
+                <div class="file-size mono" id="split-size"></div>
+                <button type="button" class="icon-btn icon-btn-lg" id="split-remove" aria-label="移除文件" title="移除文件">×</button>
+              </div>
+
+              <div class="divider"></div>
+
+              <div class="form">
+                <div class="form-row">
+                  <div class="form-label">
+                    <span class="label">分片大小</span>
+                    <span class="hint">每个分片的数据区大小，不含 512 字节文件头</span>
+                  </div>
+                  <div class="form-control">
+                    <div class="size-controls">
+                      <select class="field preset-select" id="size-preset" aria-label="常用分片大小">
+                        <option value="10|MB">10 MB</option>
+                        <option value="50|MB">50 MB</option>
+                        <option value="100|MB" selected>100 MB</option>
+                        <option value="500|MB">500 MB</option>
+                        <option value="1|GB">1 GB</option>
+                        <option value="2|GB">2 GB</option>
+                        <option value="custom">自定义</option>
+                      </select>
+                      <input class="field" id="size-value" type="number" min="1" step="1" value="100" inputmode="numeric" aria-label="自定义分片大小">
+                      <select class="field" id="size-unit" aria-label="分片大小单位">
+                        <option value="KB">KB</option>
+                        <option value="MB" selected>MB</option>
+                        <option value="GB">GB</option>
+                      </select>
+                      <span class="estimate" id="size-estimate"></span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-label">
+                    <span class="label">输出目录</span>
+                    <span class="hint">分片将写入此目录</span>
+                  </div>
+                  <div class="form-control inline">
+                    <div class="mono path-box" id="output-dir"></div>
+                    <button type="button" class="btn btn-secondary" id="choose-dir">更改…</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card-actions">
+                <span class="hint" id="split-warning"></span>
+                <button type="button" class="btn btn-primary" id="start-split">开始拆分</button>
+              </div>
+            </div>
+
+            <div class="card hidden" id="split-job" aria-live="polite">
+              <div class="job-head">
+                <span class="dot dot-blue"></span>
+                <span class="job-title" id="split-job-title">正在拆分…</span>
+                <span class="mono job-pct" id="split-job-pct"></span>
+              </div>
+              <div class="progress"><div class="progress-fill" id="split-progress"></div></div>
+              <div class="stats">
+                <div><span class="stat-label">已处理</span><span class="stat-value mono" id="split-processed"></span></div>
+                <div><span class="stat-label">分片</span><span class="stat-value mono" id="split-parts"></span></div>
+                <div><span class="stat-label">总计</span><span class="stat-value mono" id="split-total"></span></div>
+              </div>
+            </div>
+
+            <div class="card result-card hidden" id="split-result" aria-live="polite">
+              <div class="result-head">
+                <span class="dot" id="split-result-dot"></span>
+                <div>
+                  <div class="result-title" id="split-result-title"></div>
+                  <div class="result-detail" id="split-result-detail"></div>
+                </div>
+              </div>
+              <div class="hash-row hidden" id="split-hash-row">
+                <span class="label">SHA-256</span>
+                <span class="mono hash" id="split-hash"></span>
+                <button type="button" class="icon-btn" id="split-copy" aria-label="复制 SHA-256" title="复制">⧉</button>
+              </div>
+              <div class="result-actions">
+                <button type="button" class="btn btn-secondary" id="split-reveal">在文件夹中显示</button>
+                <button type="button" class="btn btn-primary" id="split-reset">拆分其他文件</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="view hidden" id="panel-merge">
+            <header class="page-head">
+              <h1>合并分片</h1>
+              <p>拖入任意一个或多个 .part 分片即可读出原始文件信息。合并会重新计算 SHA-256，并与每个分片头中记录的值比对。</p>
+            </header>
+
+            <div class="dropzone" id="merge-dropzone" role="button" tabindex="0" aria-label="选择 .part 分片">
+              <svg class="dz-icon" viewBox="0 0 48 48" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="7" y="10" width="13" height="28" rx="3"></rect>
+                <rect x="28" y="10" width="13" height="28" rx="3"></rect>
+                <path d="M24 17v14M20.5 27.5 24 31l3.5-3.5"></path>
+              </svg>
+              <div class="dz-title">把 .part 分片拖到这里</div>
+              <div class="dz-hint">拖入任意一个分片即可识别 · 一次拖入全部分片可直接合并</div>
+            </div>
+
+            <div class="merge-toolbar hidden" id="merge-toolbar">
+              <div class="merge-summary" id="merge-summary"></div>
+              <div class="merge-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="merge-add">添加分片…</button>
+                <button type="button" class="btn btn-quiet btn-sm" id="merge-clear">清空</button>
+              </div>
+            </div>
+
+            <div class="stack" id="merge-groups"></div>
+
+            <div class="card invalid-card hidden" id="merge-invalid">
+              <div class="card-title-row">
+                <span class="dot dot-red"></span>
+                <span class="card-title">无法识别的文件</span>
+              </div>
+              <div class="list" id="merge-invalid-list"></div>
+            </div>
+
+            <div class="card hidden" id="merge-job" aria-live="polite">
+              <div class="job-head">
+                <span class="dot dot-blue"></span>
+                <span class="job-title" id="merge-job-title">正在合并并校验 SHA-256…</span>
+                <span class="mono job-pct" id="merge-job-pct"></span>
+              </div>
+              <div class="progress"><div class="progress-fill" id="merge-progress"></div></div>
+              <div class="stats">
+                <div><span class="stat-label">已写入</span><span class="stat-value mono" id="merge-processed"></span></div>
+                <div><span class="stat-label">分片</span><span class="stat-value mono" id="merge-parts"></span></div>
+                <div><span class="stat-label">总计</span><span class="stat-value mono" id="merge-total"></span></div>
+              </div>
+            </div>
+
+            <div class="card result-card hidden" id="merge-result" aria-live="polite">
+              <div class="result-head">
+                <span class="dot" id="merge-result-dot"></span>
+                <div>
+                  <div class="result-title" id="merge-result-title"></div>
+                  <div class="result-detail" id="merge-result-detail"></div>
+                </div>
+              </div>
+              <div class="hash-row hidden" id="merge-hash-row">
+                <span class="label">SHA-256</span>
+                <span class="mono hash" id="merge-hash"></span>
+                <button type="button" class="icon-btn" id="merge-copy" aria-label="复制 SHA-256" title="复制">⧉</button>
+              </div>
+              <div class="result-actions">
+                <button type="button" class="btn btn-secondary" id="merge-reveal">在文件夹中显示</button>
+                <button type="button" class="btn btn-primary" id="merge-reset">合并其他文件</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div class="drag-overlay hidden" id="drag-overlay" aria-hidden="true">
+    <div class="drag-card">
+      <div class="dz-title">松开以识别文件</div>
+      <div class="dz-hint">.part 分片将进入合并模式，其他文件进入拆分模式</div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
