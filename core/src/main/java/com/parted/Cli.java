@@ -14,7 +14,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class Cli {
-    public static final String VERSION = "1.4.0";
+    public static final String VERSION = "1.5.0";
 
     private static final long DEFAULT_PART_SIZE = 100L * 1024L * 1024L;
     private static final Pattern SIZE_PATTERN =

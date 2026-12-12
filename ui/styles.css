@@ -326,7 +326,15 @@ select {
 }
 
 body[data-platform="darwin"] .toolbar {
-  padding-left: 88px;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+body[data-platform="darwin"] .sidebar {
+  padding-top: 52px;
+}
+
+body[data-platform="linux"] .toolbar {
   padding-right: 16px;
 }
 

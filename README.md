@@ -15,24 +15,55 @@ Parted 是一个大文件分片与合并工具。Java 核心负责流式拆分�
 - 拆分 / 合并前检查目标磁盘空间
 - 安装包注册 `.part` 文件关联
 - 安装后注册 `parted-cli` 命令，支持 split / merge / inspect / verify 和 JSON / JSONL 输出
-- Windows 原生窗口按钮与 JetBrains Mono 字体
+- 支持 Windows、macOS 与 Debian / Ubuntu；各平台安装包内置对应的精简 Java 运行时
+- 窗口按钮：Windows 使用系统标题栏按钮，macOS 使用系统红绿灯，Linux 使用系统窗口边框
+- 界面使用 JetBrains Mono 字体
 
 ## 安装
 
-系统要求：Windows 10 / 11 x64。
+支持平台：
+
+| 平台 | 安装包 | `parted-cli` |
+| --- | --- | --- |
+| Windows 10 / 11 x64 | NSIS `.exe` | 安装时写入当前用户 PATH |
+| macOS（Apple Silicon / Intel） | `.dmg` / `.zip` | 首次启动尝试链接到 `/usr/local/bin` 或 `~/.local/bin` |
+| Debian / Ubuntu x64 | `.deb`（另有 AppImage） | `.deb` 安装到 `/usr/bin/parted-cli` |
+
+macOS / Linux 安装包需要在对应系统上构建（见下文“从源码构建”），目前 Release 中只有 Windows 安装包。
+
+Windows：
 
 1. 打开 [Releases](https://github.com/SushiDecoding/parted/releases/latest)
-2. 下载 `Parted.Setup.1.4.0.exe`
+2. 下载 `Parted.Setup.1.5.0.exe`
 3. 运行安装程序。默认按当前用户安装，不需要管理员权限
 4. 安装后双击 `.part` 文件会用 Parted 打开
 
-1.4.0 安装包 SHA-256：
-
-```text
-9a39e2d6794dabf1348aa802c0717f89ba99a4abdcfb3f438fcc5d7183df2ff4
-```
+各平台安装包的 SHA-256 会列在 GitHub Release 页面。
 
 安装包未签名，Windows SmartScreen 可能提示“未知发布者”。选择“更多信息 → 仍要运行”即可。
+
+macOS：
+
+1. 打开 dmg，把 Parted 拖入“应用程序”
+2. 首次启动若被 Gatekeeper 拦截，在图标上右键选择“打开”
+3. 应用启动后会尝试把 `parted-cli` 链接到 `/usr/local/bin`；没有写权限时链接到 `~/.local/bin/parted-cli`，需要自行加入 PATH：
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+从 dmg 直接运行（未复制到“应用程序”）时不会创建链接。
+
+Debian / Ubuntu：
+
+```bash
+sudo apt install ./Parted-1.5.0-amd64.deb
+parted-cli --version
+```
+
+`.deb` 会把图形程序注册为 `parted-desktop`，避免与系统自带的 GNU `parted` 冲突；`parted-cli` 安装到 `/usr/bin`，首次启动会把 `.part` 的默认打开方式设为 Parted。AppImage 不注册文件关联和命令，需要命令行时请使用 `.deb`。
+
+建议通过系统包管理器安装时校验下载的安装包 SHA-256。
 
 ## 使用
 
@@ -66,7 +97,7 @@ Parted 是一个大文件分片与合并工具。Java 核心负责流式拆分�
 
 ## 命令行（CLI）
 
-安装后会把 `parted-cli` 所在目录加入当前用户的 PATH。安装前已经打开的终端需要重新打开，或者直接使用安装目录下的 `cli\parted-cli.cmd`。
+安装后会把 `parted-cli` 所在目录加入当前用户的 PATH。安装前已经打开的终端需要重新打开，或者直接使用安装目录下的 `cli\parted-cli.cmd`。macOS / Linux 使用应用目录下的 `cli/parted-cli`（macOS 首次启动会自动创建链接；Linux `.deb` 安装到 `/usr/bin`）。
 
 ```bat
 parted-cli split "D:\files\a.mkv" --size 100MB --out "D:\parts"
@@ -137,14 +168,25 @@ v1 分片不包含 278 / 282 字段，仍可被 1.4 读取和合并；v2 分片�
 npm install
 npm run dev          # 构建 Java 核心并启动 Electron
 npm run test:java    # 运行 162 项 Java 自测
-npm run dist         # 生成 Windows NSIS 安装包（输出到 release/）
+npm run dist         # 构建当前平台的安装包（输出到 release/）
 ```
+
+按平台构建：
+
+```bash
+npm run dist:win     # Windows NSIS x64
+npm run dist:mac     # macOS dmg + zip（需在 macOS 上运行）
+npm run dist:linux   # Debian/Ubuntu deb + AppImage（需在 Linux 上运行）
+```
+
+安装包内置的 Java 运行时由 `jlink` 生成，只能对应当前操作系统和 CPU 架构，因此各平台需要在各自系统上构建。`.github/workflows/build.yml` 提供了 Windows / macOS / Ubuntu 的构建矩阵，产物在 Actions 的 Artifacts 中下载。
 
 开发时也可以直接使用仓库内的 CLI 启动器（构建 Java 核心后即可）：
 
 ```bash
 npm run build:java
-cli\parted-cli.cmd --help
+cli\parted-cli.cmd --help     # Windows
+sh cli/parted-cli --help      # macOS / Linux
 ```
 
 `npm run dist` 会依次构建图标、Java jar、精简 JRE（jlink）和安装包。安装包内已包含运行时，最终用户不需要单独安装 Java。
@@ -165,15 +207,21 @@ core/src/main/java/com/parted/   Java 核心（头部、拆分、合并、HTTP A
 core/src/test/java/com/parted/   Java 自测
 electron/                        Electron 主进程、preload、Java 进程管理
 ui/                              渲染层、样式、JetBrains Mono 字体
-scripts/                         构建与测试脚本
+cli/                             parted-cli 启动器（Windows .cmd / POSIX sh）
+scripts/                         构建、打包、测试脚本
+build/                           图标、NSIS 与 deb 安装脚本
+.github/workflows/               Windows / macOS / Linux 构建矩阵
 ```
 
 ## 已知说明
 
-- 当前发布 Windows x64 版本；macOS / Linux 构建配置已保留但未测试
-- 安装包未签名，可能出现 SmartScreen 提示
+- Windows / macOS / Debian 系的安装包需要在对应系统上构建；跨平台使用同一份 Java 核心和分片格式
+- macOS 安装包未签名、未公证，首次启动需要右键打开；只构建当前运行机的 CPU 架构
+- Linux 图形程序安装为 `parted-desktop`；AppImage 不注册 `.part` 关联和 `parted-cli`
+- Windows / macOS 安装包未签名，可能出现系统安全提示
 - 安装包不进入 Git 仓库（发布资产单独上传）
-- `parted-cli` 注册到当前用户 PATH；已打开的终端需要重开才能识别
+- Windows 的 `parted-cli` 注册到当前用户 PATH；已打开的终端需要重开才能识别
+- macOS 的 `parted-cli` 链接在 `/usr/local/bin` 或 `~/.local/bin`，后者可能需要手动加入 PATH
 - 1.4 起新分片为 v2 格式；1.3 及更早版本无法读取 v2 分片，请升级
 - 取消任务会清理未完成分片；进程被强杀遗留的 `.parttmp` 会在下次同目录拆分时清理
 

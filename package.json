@@ -1,11 +1,17 @@
 {
   "name": "parted",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "大文件分片与合并工具（Java 核心 + Electron 界面）",
+  "desktopName": "parted-desktop.desktop",
   "main": "electron/main.js",
   "author": "Evan Lee",
   "license": "MIT",
   "private": true,
+  "homepage": "https://github.com/SushiDecoding/parted",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SushiDecoding/parted.git"
+  },
   "scripts": {
     "build:icon": "node scripts/build-icon.mjs",
     "build:java": "node scripts/build-java.mjs",
@@ -13,7 +19,10 @@
     "test:java": "node scripts/test-java.mjs",
     "dev": "npm run build:java && electron .",
     "start": "electron .",
-    "dist": "npm run build:icon && npm run build:java && npm run build:runtime && electron-builder --win nsis",
+    "dist": "npm run build:icon && npm run build:java && npm run build:runtime && node scripts/dist.mjs",
+    "dist:win": "npm run build:icon && npm run build:java && npm run build:runtime && node scripts/dist.mjs win",
+    "dist:mac": "npm run build:icon && npm run build:java && npm run build:runtime && node scripts/dist.mjs mac",
+    "dist:linux": "npm run build:icon && npm run build:java && npm run build:runtime && node scripts/dist.mjs linux",
     "pack": "npm run build:icon && npm run build:java && npm run build:runtime && electron-builder --dir"
   },
   "devDependencies": {
@@ -36,6 +45,10 @@
       {
         "from": "cli/parted-cli.cmd",
         "to": "cli/parted-cli.cmd"
+      },
+      {
+        "from": "cli/parted-cli",
+        "to": "cli/parted-cli"
       }
     ],
     "extraResources": [
@@ -73,22 +86,43 @@
         "name": "Parted Part File",
         "description": "Parted 分片文件",
         "role": "Editor",
-        "icon": "build/icon.ico"
+        "mimeType": "application/x-parted-part"
       }
     ],
     "mac": {
       "category": "public.app-category.utilities",
       "target": [
-        "dmg"
+        "dmg",
+        "zip"
       ],
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "gatekeeperAssess": false,
+      "darkModeSupport": true,
+      "identity": null
     },
     "linux": {
       "target": [
+        "deb",
         "AppImage"
       ],
       "category": "Utility",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "executableName": "parted-desktop",
+      "syncDesktopName": true,
+      "synopsis": "Large file splitter with SHA-256 verified parts",
+      "description": "Split large files into adjustable .part chunks and verify the whole-file SHA-256 when merging.",
+      "desktop": {
+        "entry": {
+          "Keywords": "split;merge;sha256;part;"
+        }
+      }
+    },
+    "deb": {
+      "packageName": "parted-desktop",
+      "maintainer": "Evan Lee <SushiDecoding@users.noreply.github.com>",
+      "priority": "optional",
+      "afterInstall": "build/linux-after-install.sh",
+      "afterRemove": "build/linux-after-remove.sh"
     }
   }
 }

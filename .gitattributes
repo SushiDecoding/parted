@@ -1,1 +1,3 @@
 *.cmd text eol=crlf
+cli/parted-cli text eol=lf
+build/linux-*.sh text eol=lf

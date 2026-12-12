@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+
+SELF=$0
+HOPS=0
+while [ -h "$SELF" ]; do
+  HOPS=$((HOPS + 1))
+  if [ "$HOPS" -gt 40 ]; then
+    echo "parted-cli: too many symbolic links" >&2
+    exit 1
+  fi
+  DIR=$(cd -P "$(dirname "$SELF")" >/dev/null 2>&1 && pwd)
+  LINK=$(readlink "$SELF" || true)
+  case $LINK in
+    "") break ;;
+    /*) SELF=$LINK ;;
+    *) SELF=$DIR/$LINK ;;
+  esac
+done
+DIR=$(cd -P "$(dirname "$SELF")" >/dev/null 2>&1 && pwd)
+ROOT=$(dirname "$DIR")
+
+JAR=
+JAVA=
+for RES in "$ROOT/resources" "$ROOT/Resources"; do
+  if [ -z "$JAR" ] && [ -f "$RES/parted-core.jar" ]; then
+    JAR=$RES/parted-core.jar
+  fi
+  if [ -z "$JAVA" ] && [ -x "$RES/runtime/bin/java" ]; then
+    JAVA=$RES/runtime/bin/java
+  fi
+done
+
+if [ -z "$JAR" ] && [ -f "$ROOT/core/build/parted-core.jar" ]; then
+  JAR=$ROOT/core/build/parted-core.jar
+fi
+if [ -z "$JAR" ]; then
+  echo "parted-cli: parted-core.jar not found" >&2
+  exit 1
+fi
+
+if [ -z "$JAVA" ]; then
+  JAVA=${PARTED_JAVA:-java}
+fi
+
+exec "$JAVA" -Dfile.encoding=UTF-8 -jar "$JAR" cli "$@"

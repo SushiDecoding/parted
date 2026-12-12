@@ -1,5 +1,7 @@
 const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, shell } = require('electron');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { Backend } = require('./backend');
 
@@ -34,7 +36,17 @@ function bootstrap() {
   });
 
   app.whenReady().then(start);
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+  app.on('activate', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+      broadcastBackend();
+    }
+  });
   app.on('before-quit', () => {
     if (backend) {
       backend.stop();
@@ -45,8 +57,10 @@ function bootstrap() {
 async function start() {
   app.setAppUserModelId('com.evanlee.parted');
   nativeTheme.themeSource = 'dark';
-  Menu.setApplicationMenu(null);
+  configureMenu();
   createWindow();
+  installCliShortcut();
+  registerMimeDefault();
   backend = new Backend({
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
@@ -65,23 +79,110 @@ async function start() {
   broadcastBackend();
 }
 
+function configureMenu() {
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    { role: 'windowMenu' }
+  ]));
+}
+
+function installCliShortcut() {
+  if (!app.isPackaged || process.platform === 'win32' || process.env.APPIMAGE) {
+    return;
+  }
+  if (process.platform === 'darwin' && app.getAppPath().startsWith('/Volumes/')) {
+    return;
+  }
+  const launcher = path.resolve(process.resourcesPath, '..', 'cli', 'parted-cli');
+  if (!fs.existsSync(launcher)) {
+    return;
+  }
+  try {
+    fs.chmodSync(launcher, 0o755);
+  } catch {
+    // read-only install location
+  }
+  if (process.platform === 'linux' && fs.existsSync('/usr/bin/parted-cli')) {
+    return;
+  }
+  const candidates = ['/usr/local/bin', path.join(os.homedir(), '.local', 'bin')];
+  for (const dir of candidates) {
+    const link = path.join(dir, 'parted-cli');
+    try {
+      if (fs.lstatSync(link)) {
+        continue;
+      }
+    } catch {
+      // no existing entry
+    }
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      fs.symlinkSync(launcher, link);
+      console.log(`[cli] parted-cli linked at ${link}`);
+      return;
+    } catch {
+      // try next candidate directory
+    }
+  }
+}
+
+function registerMimeDefault() {
+  if (process.platform !== 'linux' || !app.isPackaged || process.env.APPIMAGE) {
+    return;
+  }
+  if (!fs.existsSync('/usr/share/applications/parted-desktop.desktop')) {
+    return;
+  }
+  try {
+    const child = spawn('xdg-mime', ['default', 'parted-desktop.desktop', 'application/x-parted-part'], {
+      detached: true,
+      stdio: 'ignore'
+    });
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    // xdg-mime unavailable
+  }
+}
+
+function titleBarOptions() {
+  if (process.platform === 'win32') {
+    return {
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: '#3a3a3c',
+        symbolColor: 'rgba(255, 255, 255, 0.92)',
+        height: 52
+      }
+    };
+  }
+  if (process.platform === 'darwin') {
+    return {
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 20, y: 19 }
+    };
+  }
+  return {};
+}
+
 function createWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.focus();
+    return;
+  }
   mainWindow = new BrowserWindow({
     width: 1120,
     height: 740,
     minWidth: 900,
     minHeight: 620,
     show: false,
-    titleBarStyle: 'hidden',
-    ...(process.platform === 'win32'
-      ? {
-          titleBarOverlay: {
-            color: '#3a3a3c',
-            symbolColor: 'rgba(255, 255, 255, 0.92)',
-            height: 52
-          }
-        }
-      : {}),
+    ...titleBarOptions(),
     backgroundColor: '#1c1c1e',
     title: 'Parted',
     webPreferences: {
