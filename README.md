@@ -29,7 +29,7 @@ Parted 是一个大文件分片与合并工具。Java 核心负责流式拆分�
 | macOS（Apple Silicon / Intel） | `.dmg` / `.zip` | 首次启动尝试链接到 `/usr/local/bin` 或 `~/.local/bin` |
 | Debian / Ubuntu x64 | `.deb`（另有 AppImage） | `.deb` 安装到 `/usr/bin/parted-cli` |
 
-macOS / Linux 安装包需要在对应系统上构建（见下文“从源码构建”），目前 Release 中只有 Windows 安装包。
+Release 提供 Windows、macOS（arm64）和 Debian / Ubuntu 安装包；其他架构或平台需要在对应系统上构建（见下文“从源码构建”）。
 
 Windows：
 
@@ -216,7 +216,7 @@ build/                           图标、NSIS 与 deb 安装脚本
 ## 已知说明
 
 - Windows / macOS / Debian 系的安装包需要在对应系统上构建；跨平台使用同一份 Java 核心和分片格式
-- macOS 安装包未签名、未公证，首次启动需要右键打开；只构建当前运行机的 CPU 架构
+- macOS 安装包未签名、未公证，首次启动需要右键打开；当前 Release 为 arm64 构建，Intel Mac 需自行构建
 - Linux 图形程序安装为 `parted-desktop`；AppImage 不注册 `.part` 关联和 `parted-cli`
 - Windows / macOS 安装包未签名，可能出现系统安全提示
 - 安装包不进入 Git 仓库（发布资产单独上传）
