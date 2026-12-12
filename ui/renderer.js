@@ -9,12 +9,20 @@
 
   const $ = (id) => document.getElementById(id);
   const intFormatter = new Intl.NumberFormat('zh-CN');
+  const FILE_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.5H4.5A1.5 1.5 0 0 0 3 3v10a1.5 1.5 0 0 0 1.5 1.5h7A1.5 1.5 0 0 0 13 13V5.5L9 1.5Z"></path><path d="M9 1.5V5.5H13"></path></svg>';
+  const SPLIT_STATUS = {
+    idle: ['badge-grey', '待拆分'],
+    queued: ['badge-grey', '等待'],
+    running: ['badge-blue', '拆分中'],
+    done: ['badge-green', '完成'],
+    failed: ['badge-red', '失败']
+  };
 
   const state = {
     mode: 'split',
     busy: false,
     backend: { ready: false, error: null },
-    split: { file: null, outputDir: '', jobId: null, result: null },
+    split: { files: [], outputDir: '', overwriteAll: false, revealDir: '' },
     merge: { paths: [], data: null, jobId: null, result: null, resultPath: '' }
   };
 
@@ -138,12 +146,18 @@
     const ready = state.backend.ready;
     const idle = !state.busy;
     const sizeInfo = currentPartSize();
+    const fileCount = state.split.files.length;
 
     $('pick-btn').disabled = !ready || !idle;
-    $('start-split').disabled = !ready || !idle || !state.split.file || !sizeInfo.valid;
+    $('pick-btn').textContent = state.mode === 'split'
+      ? (fileCount > 0 ? '添加文件…' : '选择文件…')
+      : '添加分片…';
+    $('start-split').disabled = !ready || !idle || fileCount === 0
+      || !sizeInfo.valid || hasSplitConflict();
     $('merge-add').disabled = !ready || !idle;
     $('merge-clear').disabled = !ready || !idle;
-    $('split-remove').disabled = !idle;
+    $('split-clear').disabled = !idle;
+    $('output-dir-reset').disabled = !idle;
     $('choose-dir').disabled = !idle;
     $('size-value').disabled = !idle;
     $('size-unit').disabled = !idle;
@@ -175,7 +189,6 @@
     $('pick-btn').textContent = mode === 'split' ? '选择文件…' : '添加分片…';
     recomputeButtons();
   }
-
   function bindNav() {
     document.querySelectorAll('.nav-item').forEach((button) => {
       button.addEventListener('click', () => setMode(button.dataset.mode));
@@ -227,16 +240,12 @@
       return;
     }
 
-    const file = regular[0];
-    if (!file) {
-      showToast('没有识别到可处理的文件', 'error');
+    if (regular.length === 0) {
+      showToast('没有识别到可拆分的文件', 'error');
       return;
     }
     setMode('split');
-    setSplitSource(file);
-    if (regular.length > 1) {
-      showToast(`已选择第一个文件，其余 ${regular.length - 1} 个未处理`, '', 5000);
-    }
+    addSplitFiles(regular);
   }
 
   /* ---------- split ---------- */
@@ -251,16 +260,23 @@
       }
     });
 
-    $('split-remove').addEventListener('click', resetSplit);
+    $('split-clear').addEventListener('click', () => {
+      if (!state.busy) resetSplit();
+    });
 
     $('choose-dir').addEventListener('click', async () => {
       if (state.busy) return;
       const dir = await api.chooseDir();
       if (dir) {
         state.split.outputDir = dir;
-        $('output-dir').textContent = dir;
-        $('output-dir').title = dir;
+        updateOutputDirDisplay();
       }
+    });
+
+    $('output-dir-reset').addEventListener('click', () => {
+      if (state.busy) return;
+      state.split.outputDir = '';
+      updateOutputDirDisplay();
     });
 
     $('size-preset').addEventListener('change', () => {
@@ -290,12 +306,8 @@
 
     $('start-split').addEventListener('click', startSplit);
 
-    $('split-copy').addEventListener('click', () => copyHash(state.split.result && state.split.result.sha256));
-    $('split-reveal').addEventListener('click', async () => {
-      const dir = state.split.result && state.split.result.outputDir;
-      if (!dir) return;
-      const result = await api.openPath(dir);
-      if (!result.ok) showToast(result.error.message, 'error');
+    $('split-reveal').addEventListener('click', () => {
+      if (state.split.revealDir) openOutputDir(state.split.revealDir);
     });
     $('split-reset').addEventListener('click', () => {
       if ($('split-result').dataset.kind === 'error') {
@@ -304,6 +316,10 @@
       }
       resetSplit();
     });
+  }
+
+  function partCountFor(size, bytes) {
+    return size === 0 ? 1 : Math.ceil(size / bytes);
   }
 
   function currentPartSize() {
@@ -321,113 +337,388 @@
     if (bytes < 1024) {
       return { valid: false, bytes: 0, message: '分片至少 1 KB' };
     }
-    if (state.split.file) {
-      const count = state.split.file.size === 0 ? 1 : Math.ceil(state.split.file.size / bytes);
-      if (count > 1000000) {
-        return { valid: false, bytes, message: '分片数量过多，请增大分片大小' };
+    for (const file of state.split.files) {
+      if (partCountFor(Number(file.size) || 0, bytes) > 1000000) {
+        return { valid: false, bytes, message: `「${file.name}」分片数量过多，请增大分片大小` };
       }
     }
     return { valid: true, bytes, message: '' };
   }
 
+  function hasSplitConflict() {
+    if (state.split.files.length < 2 || !state.split.outputDir) return false;
+    const names = new Set();
+    for (const file of state.split.files) {
+      if (names.has(file.name)) return true;
+      names.add(file.name);
+    }
+    return false;
+  }
+
   function updateEstimate() {
     const info = currentPartSize();
+    const files = state.split.files;
     let estimate = '';
-    if (info.valid && state.split.file) {
-      const count = state.split.file.size === 0 ? 1 : Math.ceil(state.split.file.size / info.bytes);
-      estimate = `预计 ${fmtInt(count)} 个分片`;
-    } else if (info.valid) {
-      estimate = '可调分片大小';
+    let warning = info.message || '';
+    if (info.valid && files.length > 0) {
+      const total = files.reduce((sum, file) => sum + partCountFor(Number(file.size) || 0, info.bytes), 0);
+      estimate = files.length > 1 ? `预计共 ${fmtInt(total)} 个分片` : `预计 ${fmtInt(total)} 个分片`;
+    }
+    if (!warning && hasSplitConflict()) {
+      warning = '多个同名文件将写入同一输出目录，请更改输出目录或移除冲突文件';
     }
     $('size-estimate').textContent = estimate;
-    $('split-warning').textContent = info.message || '';
+    $('split-warning').textContent = warning;
+    $('start-split').textContent = files.length > 1 ? `开始拆分（${fmtInt(files.length)} 个文件）` : '开始拆分';
     recomputeButtons();
   }
 
-  function setSplitSource(file) {
-    state.split.file = file;
-    state.split.outputDir = file.dir || '';
-    state.split.jobId = null;
-    state.split.result = null;
-    $('split-dropzone').classList.add('hidden');
-    $('split-source').classList.remove('hidden');
-    $('split-job').classList.add('hidden');
+  function updateOutputDirDisplay() {
+    const override = state.split.outputDir;
+    let text = '';
+    if (override) {
+      text = override;
+    } else {
+      const dirs = [...new Set(state.split.files.map((file) => file.dir).filter(Boolean))];
+      if (dirs.length === 1) text = dirs[0];
+      else if (dirs.length > 1) text = '各自源文件目录';
+      else text = '与源文件相同';
+    }
+    $('output-dir').textContent = text;
+    $('output-dir').title = text;
+    $('output-dir-reset').classList.toggle('hidden', !override);
+  }
+
+  function fileIcon() {
+    const node = el('span', 'file-icon');
+    node.innerHTML = FILE_ICON;
+    return node;
+  }
+
+  function splitStatusBadge(status) {
+    const [badgeClass, text] = SPLIT_STATUS[status] || SPLIT_STATUS.idle;
+    return el('span', `badge ${badgeClass} file-status`, text);
+  }
+
+  function renderSplitFiles() {
+    const files = state.split.files;
+    const list = $('split-file-list');
+    list.replaceChildren();
+    for (const file of files) {
+      const row = el('div', 'file-row');
+      row.append(fileIcon());
+      const main = el('div', 'file-main');
+      main.append(el('div', 'file-name', file.name));
+      const pathNode = el('div', 'mono file-path', file.path);
+      pathNode.title = file.path;
+      main.append(pathNode);
+      row.append(main);
+      row.append(el('div', 'mono file-size', fmtBytes(file.size)));
+      row.append(splitStatusBadge(file.status));
+      const remove = el('button', 'icon-btn icon-btn-lg file-remove', '×');
+      remove.type = 'button';
+      remove.title = '移除文件';
+      remove.setAttribute('aria-label', `移除 ${file.name}`);
+      remove.disabled = state.busy;
+      remove.addEventListener('click', () => removeSplitFile(file.path));
+      row.append(remove);
+      list.append(row);
+    }
+    const totalSize = files.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+    $('split-file-summary').textContent = files.length > 0 ? `${fmtInt(files.length)} 个文件` : '';
+    $('split-file-total').textContent = files.length > 0 ? `共 ${fmtBytes(totalSize)}` : '';
+    $('split-clear').classList.toggle('hidden', files.length === 0);
+    $('split-dropzone').classList.toggle('hidden', files.length > 0);
+    $('split-source').classList.toggle('hidden', files.length === 0);
+  }
+
+  function resetSplitStatuses() {
+    for (const file of state.split.files) {
+      file.status = 'idle';
+      file.error = '';
+      file.result = null;
+    }
+    state.split.overwriteAll = false;
+    state.split.revealDir = '';
+  }
+
+  function hideSplitResult() {
     $('split-result').classList.add('hidden');
-    $('split-name').textContent = file.name;
-    $('split-path').textContent = file.path;
-    $('split-path').title = file.path;
-    $('split-size').textContent = fmtBytes(file.size);
-    $('output-dir').textContent = state.split.outputDir || '（与源文件相同）';
-    $('output-dir').title = state.split.outputDir || '';
+    $('split-result-list').replaceChildren();
+    state.split.revealDir = '';
+  }
+
+  function addSplitFiles(files) {
+    const existing = new Set(state.split.files.map((file) => file.path));
+    let added = 0;
+    for (const file of files) {
+      if (!file || !file.path || existing.has(file.path)) continue;
+      state.split.files.push({
+        path: file.path,
+        name: file.name || file.path,
+        dir: file.dir || '',
+        size: Number(file.size) || 0,
+        status: 'idle',
+        error: '',
+        result: null
+      });
+      existing.add(file.path);
+      added++;
+    }
+    if (added === 0) {
+      showToast('这些文件已在拆分列表中', '', 2500);
+      return;
+    }
+    resetSplitStatuses();
+    hideSplitResult();
+    $('split-job').classList.add('hidden');
+    renderSplitFiles();
     updateEstimate();
+    updateOutputDirDisplay();
+    recomputeButtons();
+  }
+
+  function removeSplitFile(path) {
+    if (state.busy) return;
+    state.split.files = state.split.files.filter((file) => file.path !== path);
+    if (state.split.files.length === 0) {
+      state.split.outputDir = '';
+    }
+    resetSplitStatuses();
+    hideSplitResult();
+    renderSplitFiles();
+    updateEstimate();
+    updateOutputDirDisplay();
     recomputeButtons();
   }
 
   function resetSplit() {
-    state.split.file = null;
+    state.split.files = [];
     state.split.outputDir = '';
-    state.split.jobId = null;
-    state.split.result = null;
-    $('split-source').classList.add('hidden');
-    $('split-dropzone').classList.remove('hidden');
+    state.split.overwriteAll = false;
+    state.split.revealDir = '';
     $('split-job').classList.add('hidden');
-    $('split-result').classList.add('hidden');
-    $('split-warning').textContent = '';
-    $('size-estimate').textContent = '';
+    hideSplitResult();
+    renderSplitFiles();
     updateEstimate();
+    updateOutputDirDisplay();
+    recomputeButtons();
   }
 
   function canStartSplit() {
-    return state.backend.ready && !state.busy && Boolean(state.split.file) && currentPartSize().valid;
+    return state.backend.ready && !state.busy && state.split.files.length > 0
+      && currentPartSize().valid && !hasSplitConflict();
   }
 
   async function startSplit() {
     if (!canStartSplit()) return;
-    const file = state.split.file;
+    const files = state.split.files;
     const sizeInfo = currentPartSize();
-    const outputDir = state.split.outputDir || file.dir || '';
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    const totalParts = files.reduce((sum, file) => sum + partCountFor(file.size, sizeInfo.bytes), 0);
+    let processedBase = 0;
+    let partsBase = 0;
 
-    setBusy(true);
-    $('split-result').classList.add('hidden');
-    $('split-job').classList.add('hidden');
-
-    let response = await api.split({
-      sourcePath: file.path,
-      partSize: sizeInfo.bytes,
-      outputDir,
-      overwrite: false
-    });
-    if (!response.ok && response.error.code === 'OUTPUT_EXISTS') {
-      const overwrite = await api.confirmOverwrite({
-        message: '输出目录中已存在同名分片',
-        detail: `${response.error.message}\n\n继续将覆盖已有分片。`
-      });
-      if (overwrite) {
-        response = await api.split({
-          sourcePath: file.path,
-          partSize: sizeInfo.bytes,
-          outputDir,
-          overwrite: true
-        });
-      }
+    for (const file of files) {
+      file.status = 'queued';
+      file.error = '';
+      file.result = null;
     }
-    if (!response.ok) {
-      setBusy(false);
-      finishError('split', response.error.message, response.error.code);
-      return;
-    }
-
-    state.split.jobId = response.data.jobId;
-    state.split.result = null;
+    state.split.overwriteAll = false;
+    state.split.revealDir = '';
+    hideSplitResult();
+    renderSplitFiles();
     $('split-job').classList.remove('hidden');
     $('split-job').scrollIntoView({ block: 'nearest' });
+    setBusy(true);
+    renderSplitBatchProgress(files, -1, null, 0, 0, totalBytes, totalParts);
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        file.status = 'running';
+        renderSplitFiles();
+        renderSplitBatchProgress(files, i, null, processedBase, partsBase, totalBytes, totalParts);
+        const outputDir = state.split.outputDir || file.dir || '';
+        let fatal = false;
+
+        try {
+          let response = null;
+          for (let attempt = 0; attempt < 5; attempt++) {
+            response = await api.split({
+              sourcePath: file.path,
+              partSize: sizeInfo.bytes,
+              outputDir,
+              overwrite: state.split.overwriteAll
+            });
+            if (response.ok || response.error.code !== 'BUSY') break;
+            await sleep(120);
+          }
+          if (!response.ok && response.error.code === 'OUTPUT_EXISTS' && !state.split.overwriteAll) {
+            const overwrite = await api.confirmOverwrite({
+              message: `「${file.name}」的目标分片已存在`,
+              detail: `${response.error.message}\n\n覆盖将替换该文件及后续冲突文件的已有分片；取消则跳过此文件。`
+            });
+            if (overwrite) {
+              state.split.overwriteAll = true;
+              response = await api.split({
+                sourcePath: file.path,
+                partSize: sizeInfo.bytes,
+                outputDir,
+                overwrite: true
+              });
+            }
+          }
+          if (!response.ok) {
+            file.status = 'failed';
+            file.error = response.error.code === 'OUTPUT_EXISTS'
+              ? '目标分片已存在，已跳过'
+              : explain(response.error.code, response.error.message);
+            fatal = response.error.code === 'BUSY';
+          } else {
+            const job = await pollJob(response.data.jobId, (current) => {
+              renderSplitBatchProgress(files, i, current, processedBase, partsBase, totalBytes, totalParts);
+            });
+            if (job.status === 'success') {
+              file.status = 'done';
+              file.result = job.result || {};
+              partsBase += Number(file.result.partCount) || Number(job.partsWritten) || 0;
+            } else {
+              file.status = 'failed';
+              file.error = explain(job.errorCode, job.error);
+            }
+          }
+        } catch (error) {
+          file.status = 'failed';
+          file.error = error.message || String(error);
+          fatal = true;
+        }
+
+        processedBase += file.size;
+        renderSplitFiles();
+        renderSplitBatchProgress(files, i, null, processedBase, partsBase, totalBytes, totalParts);
+
+        if (fatal) {
+          for (let j = i + 1; j < files.length; j++) {
+            files[j].status = 'failed';
+            files[j].error = '批量拆分已中止';
+          }
+          break;
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+
+    $('split-job').classList.add('hidden');
+    renderSplitFiles();
+    renderSplitBatchResult(files, totalBytes);
+  }
+
+  function renderSplitBatchProgress(files, index, job, processedBase, partsBase, totalBytes, totalParts) {
+    const currentProcessed = job ? Number(job.processedBytes) || 0 : 0;
+    const currentParts = job ? Number(job.partsWritten) || 0 : 0;
+    const processed = Math.min(totalBytes, processedBase + currentProcessed);
     renderJob('split', {
-      totalBytes: response.data.totalBytes,
-      processedBytes: 0,
-      partsWritten: 0,
-      partCount: response.data.partCount
+      totalBytes,
+      processedBytes: processed,
+      partsWritten: partsBase + currentParts,
+      partCount: totalParts
     });
-    await trackJob('split', response.data.jobId);
+    if (index >= 0 && files[index]) {
+      $('split-job-title').textContent =
+        `正在拆分 ${fmtInt(index + 1)}/${fmtInt(files.length)} · ${files[index].name}`;
+    } else {
+      $('split-job-title').textContent = '准备拆分…';
+    }
+  }
+
+  function renderSplitBatchResult(files, totalBytes) {
+    const successes = files.filter((file) => file.status === 'done');
+    const failures = files.filter((file) => file.status === 'failed');
+    const allSuccess = failures.length === 0;
+    const card = $('split-result');
+
+    card.classList.remove('hidden');
+    card.dataset.kind = successes.length === 0 ? 'error' : 'success';
+    $('split-result-dot').className = 'dot '
+      + (allSuccess ? 'dot-green' : successes.length > 0 ? 'dot-orange' : 'dot-red');
+
+    if (allSuccess) {
+      $('split-result-title').textContent = files.length > 1
+        ? `拆分完成 · ${fmtInt(files.length)} 个文件`
+        : '分片完成';
+    } else if (successes.length > 0) {
+      $('split-result-title').textContent =
+        `拆分完成 · ${fmtInt(successes.length)} 成功 / ${fmtInt(failures.length)} 失败`;
+    } else {
+      $('split-result-title').textContent = '拆分失败';
+    }
+
+    const actualParts = successes.reduce(
+      (sum, file) => sum + (Number(file.result && file.result.partCount) || 0), 0);
+    const lines = [`${fmtInt(files.length)} 个文件 · ${fmtBytes(totalBytes)}`];
+    if (allSuccess) {
+      lines.push(`共 ${fmtInt(actualParts)} 个分片已写入`);
+    } else if (successes.length > 0) {
+      lines.push(`${fmtInt(actualParts)} 个分片已写入；${fmtInt(failures.length)} 个文件失败`);
+    } else {
+      lines.push('没有文件拆分成功');
+    }
+    $('split-result-detail').textContent = lines.join('\n');
+
+    const list = $('split-result-list');
+    list.replaceChildren();
+    for (const file of files) {
+      list.append(renderSplitResultRow(file));
+    }
+
+    const dirs = [...new Set(successes
+      .map((file) => (file.result && file.result.outputDir) || file.dir)
+      .filter(Boolean))];
+    state.split.revealDir = dirs.length === 1 ? dirs[0] : '';
+    $('split-reveal').classList.toggle('hidden', !state.split.revealDir);
+    $('split-reset').textContent = successes.length > 0 ? '拆分其他文件' : '返回';
+    card.scrollIntoView({ block: 'nearest' });
+  }
+
+  function renderSplitResultRow(file) {
+    const row = el('div', 'result-file-row');
+    row.append(el('span', 'dot ' + (file.status === 'done' ? 'dot-green' : 'dot-red')));
+    const main = el('div', 'result-file-main');
+    main.append(el('div', 'result-file-name', file.name));
+
+    if (file.status === 'done') {
+      const result = file.result || {};
+      main.append(el('div', 'result-file-meta',
+        `${fmtInt(result.partCount || 0)} 个分片 · ${fmtBytes(file.size)} · ${result.outputDir || file.dir || ''}`));
+      const hashLine = el('div', 'result-file-hash');
+      hashLine.append(el('span', 'label', 'SHA-256'));
+      hashLine.append(el('span', 'mono hash', result.sha256 || ''));
+      const copy = el('button', 'icon-btn', '⧉');
+      copy.type = 'button';
+      copy.title = '复制 SHA-256';
+      copy.setAttribute('aria-label', '复制 SHA-256');
+      copy.addEventListener('click', () => copyHash(result.sha256));
+      hashLine.append(copy);
+      main.append(hashLine);
+      row.append(main);
+      const open = el('button', 'btn btn-quiet btn-sm', '目录');
+      open.type = 'button';
+      open.title = '在文件夹中显示';
+      open.addEventListener('click', () => openOutputDir(result.outputDir || file.dir));
+      row.append(open);
+    } else {
+      main.append(el('div', 'result-file-meta is-error', file.error || '拆分失败'));
+      row.append(main);
+    }
+    return row;
+  }
+
+  async function openOutputDir(dir) {
+    if (!dir) return;
+    const result = await api.openPath(dir);
+    if (!result.ok) showToast(result.error.message, 'error');
   }
 
   /* ---------- merge ---------- */
@@ -674,7 +965,7 @@
     }
     if (!response.ok) {
       setBusy(false);
-      finishError('merge', response.error.message, response.error.code);
+      finishMergeError(response.error.message, response.error.code);
       return;
     }
 
@@ -688,7 +979,7 @@
       partsWritten: 0,
       partCount: response.data.partCount
     });
-    await trackJob('merge', response.data.jobId);
+    await trackMergeJob(response.data.jobId);
   }
 
   function resetMerge() {
@@ -717,91 +1008,69 @@
     $(`${prefix}-total`).textContent = fmtBytes(total);
   }
 
-  async function trackJob(kind, jobId) {
-    try {
-      while (true) {
-        const response = await api.job(jobId);
-        if (!response.ok) {
-          finishError(kind, response.error.message, response.error.code);
-          return;
-        }
-        const job = response.data;
-        renderJob(kind, job);
-        if (job.status === 'success') {
-          finishSuccess(kind, job);
-          return;
-        }
-        if (job.status === 'error') {
-          finishError(kind, job.error, job.errorCode);
-          return;
-        }
-        await sleep(280);
+  async function pollJob(jobId, onUpdate) {
+    while (true) {
+      const response = await api.job(jobId);
+      if (!response.ok) {
+        throw new Error(explain(response.error.code, response.error.message));
       }
+      const job = response.data;
+      if (typeof onUpdate === 'function') {
+        onUpdate(job);
+      }
+      if (job.status === 'success' || job.status === 'error') {
+        return job;
+      }
+      await sleep(280);
+    }
+  }
+
+  async function trackMergeJob(jobId) {
+    try {
+      const job = await pollJob(jobId, (current) => renderJob('merge', current));
+      if (job.status === 'success') {
+        finishMergeSuccess(job);
+      } else {
+        finishMergeError(job.error, job.errorCode);
+      }
+    } catch (error) {
+      finishMergeError(error.message);
     } finally {
       setBusy(false);
     }
   }
 
-  function finishSuccess(kind, job) {
+  function finishMergeSuccess(job) {
     const result = job.result || {};
-    if (kind === 'split') {      state.split.jobId = null;
-      state.split.result = result;
-      $('split-job').classList.add('hidden');
-      $('split-result').classList.remove('hidden');
-      $('split-result').dataset.kind = 'success';
-      $('split-result-dot').className = 'dot dot-green';
-      $('split-result-title').textContent = '分片完成';
-      $('split-result-detail').textContent =
-        `${fmtInt(job.partCount)} 个分片已写入\n${result.outputDir || job.outputDir || ''}`;
-      $('split-hash-row').classList.remove('hidden');
-      $('split-hash').textContent = result.sha256 || '';
-      $('split-reveal').classList.remove('hidden');
-      $('split-reset').textContent = '拆分其他文件';
-      $('split-result').scrollIntoView({ block: 'nearest' });
-    } else {
-      state.merge.jobId = null;
-      state.merge.result = result;
-      state.merge.resultPath = result.outputPath || '';
-      $('merge-job').classList.add('hidden');
-      $('merge-result').classList.remove('hidden');
-      $('merge-result').dataset.kind = 'success';
-      $('merge-result-dot').className = 'dot dot-green';
-      $('merge-result-title').textContent = '合并完成 · SHA-256 校验通过';
-      $('merge-result-detail').textContent =
-        `已写入\n${result.outputPath || ''}\n共 ${fmtBytes(result.size)}，${fmtInt(job.partCount)} 个分片。`;
-      $('merge-hash-row').classList.remove('hidden');
-      $('merge-hash').textContent = result.sha256 || '';
-      $('merge-reveal').classList.remove('hidden');
-      $('merge-reset').textContent = '合并其他文件';
-      $('merge-result').scrollIntoView({ block: 'nearest' });
-    }
+    state.merge.jobId = null;
+    state.merge.result = result;
+    state.merge.resultPath = result.outputPath || '';
+    $('merge-job').classList.add('hidden');
+    $('merge-result').classList.remove('hidden');
+    $('merge-result').dataset.kind = 'success';
+    $('merge-result-dot').className = 'dot dot-green';
+    $('merge-result-title').textContent = '合并完成 · SHA-256 校验通过';
+    $('merge-result-detail').textContent =
+      `已写入\n${result.outputPath || ''}\n共 ${fmtBytes(result.size)}，${fmtInt(job.partCount)} 个分片。`;
+    $('merge-hash-row').classList.remove('hidden');
+    $('merge-hash').textContent = result.sha256 || '';
+    $('merge-reveal').classList.remove('hidden');
+    $('merge-reset').textContent = '合并其他文件';
+    $('merge-result').scrollIntoView({ block: 'nearest' });
   }
 
-  function finishError(kind, message, code) {
+  function finishMergeError(message, code) {
     const detail = explain(code, message);
-    if (kind === 'split') {
-      $('split-job').classList.add('hidden');
-      $('split-result').classList.remove('hidden');
-      $('split-result').dataset.kind = 'error';
-      $('split-result-dot').className = 'dot dot-red';
-      $('split-result-title').textContent = '拆分失败';
-      $('split-result-detail').textContent = detail;
-      $('split-hash-row').classList.add('hidden');
-      $('split-reveal').classList.add('hidden');
-      $('split-reset').textContent = '返回';
-      $('split-result').scrollIntoView({ block: 'nearest' });
-    } else {
-      $('merge-job').classList.add('hidden');
-      $('merge-result').classList.remove('hidden');
-      $('merge-result').dataset.kind = 'error';
-      $('merge-result-dot').className = 'dot dot-red';
-      $('merge-result-title').textContent = '合并失败';
-      $('merge-result-detail').textContent = detail;
-      $('merge-hash-row').classList.add('hidden');
-      $('merge-reveal').classList.add('hidden');
-      $('merge-reset').textContent = '返回';
-      $('merge-result').scrollIntoView({ block: 'nearest' });
-    }
+    $('merge-job').classList.add('hidden');
+    $('merge-result').classList.remove('hidden');
+    $('merge-result').dataset.kind = 'error';
+    $('merge-result-dot').className = 'dot dot-red';
+    $('merge-result-title').textContent = '合并失败';
+    $('merge-result-detail').textContent = detail;
+    $('merge-hash-row').classList.add('hidden');
+    $('merge-reveal').classList.add('hidden');
+    $('merge-reset').textContent = '返回';
+    $('merge-result').scrollIntoView({ block: 'nearest' });
   }
 
   /* ---------- clipboard ---------- */

@@ -484,6 +484,42 @@ body[data-platform="darwin"] .toolbar {
   color: rgba(255, 255, 255, 0.55);
 }
 
+.batch-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.batch-title {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.batch-total {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.batch-head .btn {
+  margin-left: auto;
+}
+
+.file-list {
+  max-height: 264px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-soft);
+}
+
+.file-list .file-row {
+  padding: 0 2px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.file-status {
+  flex: 0 0 auto;
+}
+
 .divider {
   height: 1px;
   margin: 16px 0;
@@ -840,6 +876,66 @@ body[data-platform="darwin"] .toolbar {
   margin-top: 16px;
 }
 
+.result-list {
+  margin-top: 14px;
+  max-height: 320px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-soft);
+}
+
+.result-file-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 2px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.result-file-row > .dot {
+  margin-top: 5px;
+}
+
+.result-file-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.result-file-name {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-file-meta {
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--text-tertiary);
+  word-break: break-all;
+}
+
+.result-file-meta.is-error {
+  color: rgba(255, 69, 58, 0.85);
+}
+
+.result-file-hash {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.result-file-hash .label {
+  flex: 0 0 auto;
+  font-size: 10px;
+}
+
+.result-file-hash .hash {
+  font-size: 10px;
+  line-height: 1.5;
+}
+
 /* Merge view */
 
 .merge-toolbar {
@@ -915,6 +1011,11 @@ body[data-platform="darwin"] .toolbar {
 .badge-grey {
   background: rgba(255, 255, 255, 0.08);
   color: rgba(255, 255, 255, 0.6);
+}
+
+.badge-blue {
+  background: rgba(10, 132, 255, 0.14);
+  color: var(--color-system-blue);
 }
 
 .meta-grid {
@@ -1127,13 +1228,15 @@ body[data-platform="darwin"] .toolbar {
 
 /* Busy lock */
 
-.is-busy #split-remove,
 .is-busy #choose-dir,
 .is-busy #size-preset,
 .is-busy #merge-add,
 .is-busy #merge-clear,
 .is-busy .group-merge,
-.is-busy .part-remove {
+.is-busy .part-remove,
+.is-busy #split-clear,
+.is-busy #output-dir-reset,
+.is-busy .file-remove {
   pointer-events: none;
   opacity: 0.45;
 }
