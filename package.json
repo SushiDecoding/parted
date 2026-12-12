@@ -1,6 +1,6 @@
 {
   "name": "parted",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "大文件分片与合并工具（Java 核心 + Electron 界面）",
   "main": "electron/main.js",
   "author": "Evan Lee",
@@ -32,6 +32,12 @@
       "ui/**/*",
       "package.json"
     ],
+    "extraFiles": [
+      {
+        "from": "cli/parted-cli.cmd",
+        "to": "cli/parted-cli.cmd"
+      }
+    ],
     "extraResources": [
       {
         "from": "core/build/parted-core.jar",
@@ -58,7 +64,8 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "Parted"
+      "shortcutName": "Parted",
+      "include": "installer.nsh"
     },
     "fileAssociations": [
       {

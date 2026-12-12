@@ -36,6 +36,10 @@ public final class Inspector {
     }
 
     public static String inspect(List<Path> rawPaths) {
+        return inspect(rawPaths, false);
+    }
+
+    public static String inspect(List<Path> rawPaths, boolean asciiSafe) {
         Map<String, Entry> entries = new LinkedHashMap<>();
         for (Path raw : rawPaths) {
             Path path = raw.toAbsolutePath().normalize();
@@ -79,7 +83,7 @@ public final class Inspector {
                 sb.append(',');
             }
             first = false;
-            appendEntry(sb, entry);
+            appendEntry(sb, entry, asciiSafe);
         }
         sb.append("],\"groups\":[");
         first = true;
@@ -88,7 +92,7 @@ public final class Inspector {
                 sb.append(',');
             }
             first = false;
-            appendGroup(sb, group);
+            appendGroup(sb, group, asciiSafe);
         }
         sb.append("]}");
         return sb.toString();
@@ -147,14 +151,14 @@ public final class Inspector {
         return entry;
     }
 
-    private static void appendEntry(StringBuilder sb, Entry entry) {
+    private static void appendEntry(StringBuilder sb, Entry entry, boolean asciiSafe) {
         sb.append('{');
-        sb.append("\"path\":").append(Json.quote(entry.path)).append(',');
-        sb.append("\"name\":").append(Json.quote(entry.name)).append(',');
-        sb.append("\"dir\":").append(Json.quote(entry.dir)).append(',');
+        sb.append("\"path\":").append(q(entry.path, asciiSafe)).append(',');
+        sb.append("\"name\":").append(q(entry.name, asciiSafe)).append(',');
+        sb.append("\"dir\":").append(q(entry.dir, asciiSafe)).append(',');
         sb.append("\"size\":").append(entry.size).append(',');
-        sb.append("\"kind\":").append(Json.quote(entry.kind)).append(',');
-        sb.append("\"error\":").append(Json.quote(entry.error)).append(',');
+        sb.append("\"kind\":").append(q(entry.kind, asciiSafe)).append(',');
+        sb.append("\"error\":").append(q(entry.error, asciiSafe)).append(',');
         sb.append("\"part\":");
         if (entry.header == null) {
             sb.append("null");
@@ -166,14 +170,14 @@ public final class Inspector {
             sb.append("\"totalSize\":").append(h.totalSize).append(',');
             sb.append("\"payloadLength\":").append(h.payloadLength).append(',');
             sb.append("\"partSize\":").append(h.partSize).append(',');
-            sb.append("\"sha256\":").append(Json.quote(h.sha256)).append(',');
-            sb.append("\"originalName\":").append(Json.quote(h.originalName));
+            sb.append("\"sha256\":").append(q(h.sha256, asciiSafe)).append(',');
+            sb.append("\"originalName\":").append(q(h.originalName, asciiSafe));
             sb.append('}');
         }
         sb.append('}');
     }
 
-    private static void appendGroup(StringBuilder sb, Group group) {
+    private static void appendGroup(StringBuilder sb, Group group, boolean asciiSafe) {
         List<Integer> indices = new ArrayList<>(group.parts.keySet());
         List<Integer> missing = new ArrayList<>();
         for (int i = 1; i <= group.count; i++) {
@@ -192,9 +196,9 @@ public final class Inspector {
         boolean complete = missing.isEmpty() && duplicates.isEmpty() && sizeConsistent;
 
         sb.append('{');
-        sb.append("\"sha256\":").append(Json.quote(group.sha256)).append(',');
-        sb.append("\"originalName\":").append(Json.quote(group.originalName)).append(',');
-        sb.append("\"dir\":").append(Json.quote(group.dir)).append(',');
+        sb.append("\"sha256\":").append(q(group.sha256, asciiSafe)).append(',');
+        sb.append("\"originalName\":").append(q(group.originalName, asciiSafe)).append(',');
+        sb.append("\"dir\":").append(q(group.dir, asciiSafe)).append(',');
         sb.append("\"totalSize\":").append(group.totalSize).append(',');
         sb.append("\"partSize\":").append(group.partSize).append(',');
         sb.append("\"count\":").append(group.count).append(',');
@@ -212,12 +216,16 @@ public final class Inspector {
             }
             first = false;
             sb.append('{');
-            sb.append("\"path\":").append(Json.quote(entry.path)).append(',');
-            sb.append("\"name\":").append(Json.quote(entry.name)).append(',');
+            sb.append("\"path\":").append(q(entry.path, asciiSafe)).append(',');
+            sb.append("\"name\":").append(q(entry.name, asciiSafe)).append(',');
             sb.append("\"index\":").append(entry.header.partIndex).append(',');
             sb.append("\"payloadLength\":").append(entry.header.payloadLength);
             sb.append('}');
         }
         sb.append("]}");
+    }
+
+    private static String q(String value, boolean asciiSafe) {
+        return asciiSafe ? Json.quoteAscii(value) : Json.quote(value);
     }
 }

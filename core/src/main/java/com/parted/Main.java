@@ -1,10 +1,31 @@
 package com.parted;
 
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 
 public final class Main {
     public static void main(String[] args) {
+        if (!isServerMode(args)) {
+            String[] cliArgs = args.length > 0 && "cli".equals(args[0])
+                    ? Arrays.copyOfRange(args, 1, args.length)
+                    : args;
+            System.exit(Cli.run(cliArgs));
+            return;
+        }
+        runServer(args);
+    }
+
+    private static boolean isServerMode(String[] args) {
+        for (String arg : args) {
+            if ("--port".equals(arg) || "--token".equals(arg) || "--serve".equals(arg)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void runServer(String[] args) {
         int port = 0;
         String token = null;
         try {
