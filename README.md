@@ -57,7 +57,7 @@ export PATH="$HOME/.local/bin:$PATH"
 Debian / Ubuntu：
 
 ```bash
-sudo apt install ./Parted-1.5.0-amd64.deb
+sudo apt install ./parted_1.5.0_amd64.deb
 parted-cli --version
 ```
 
