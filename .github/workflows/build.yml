@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [main, master]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -39,6 +40,12 @@ jobs:
 
       - run: npm run dist
 
+      - name: Inspect deb package
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb -I release/*.deb | sed -n '1,25p'
+          dpkg-deb -c release/*.deb | grep -E 'parted-cli|parted-desktop' | head -20
+
       - uses: actions/upload-artifact@v4
         with:
           name: parted-${{ matrix.os }}
@@ -50,3 +57,62 @@ jobs:
             release/*.deb
             release/*.AppImage
             release/latest*.yml
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List release files
+        run: ls -la artifacts
+
+      - name: Generate release notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          {
+            echo "## Parted ${GITHUB_REF_NAME}"
+            echo
+            echo "本版本新增 macOS 与 Debian / Ubuntu 支持。"
+            echo
+            echo "### 下载与校验"
+            echo
+            echo '```'
+            (cd artifacts && sha256sum *)
+            echo '```'
+            echo
+            echo "### 新增"
+            echo
+            echo "- macOS：dmg / zip 打包，使用系统红绿灯和原生应用菜单，打开 \`.part\` 自动载入"
+            echo "- Debian / Ubuntu：deb / AppImage 打包，注册 \`.part\` MIME 关联并在首次启动设为默认打开方式"
+            echo "- Linux 图形程序注册为 \`parted-desktop\`，避免与系统自带的 GNU \`parted\` 冲突"
+            echo "- \`.deb\` 把 \`parted-cli\` 安装到 \`/usr/bin\`；macOS 首次启动把 \`parted-cli\` 链接到 \`/usr/local/bin\` 或 \`~/.local/bin\`"
+            echo "- 新增 POSIX 版 \`parted-cli\` 启动器、按平台自动选择的 \`npm run dist\`，以及 Windows / macOS / Ubuntu CI 构建"
+            echo
+            echo "### 安装"
+            echo
+            echo "1. Windows：运行 \`Parted.Setup.${VERSION}.exe\`"
+            echo "2. macOS：打开 dmg 并拖入“应用程序”；未签名，首次启动需右键“打开”"
+            echo "3. Debian / Ubuntu：\`sudo apt install ./parted_${VERSION}_amd64.deb\`，随后可用 \`parted-cli\`"
+            echo
+            echo "### 注意"
+            echo
+            echo "- macOS 安装包未签名、未公证，当前构建为 arm64（Apple Silicon）"
+            echo "- Linux AppImage 不注册文件关联和 \`parted-cli\`，需要命令行时请使用 \`.deb\`"
+            echo "- 分片格式与 1.4 相同；1.4 及更高版本可互相读取 v1 / v2 分片"
+            echo "- 安装包未签名，可能出现系统安全提示"
+          } > release-notes.md
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" artifacts/* \
+            --title "Parted $GITHUB_REF_NAME" \
+            --notes-file release-notes.md
